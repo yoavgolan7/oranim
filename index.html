@@ -8,10 +8,25 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
+<script>
+  // Runs before the page is drawn, so dark mode never flashes white.
+  const theme = {
+    system: matchMedia('(prefers-color-scheme: dark)'),
+    get() { try { return localStorage.getItem('theme') || 'auto'; } catch (e) { return 'auto'; } },
+    set(v) { try { localStorage.setItem('theme', v); } catch (e) {} theme.apply(v); },
+    apply(v) { document.documentElement.dataset.theme = v === 'auto' ? (theme.system.matches ? 'dark' : 'light') : v; },
+  };
+  theme.apply(theme.get());
+  theme.system.addEventListener('change', () => theme.apply(theme.get()));
+</script>
 <style>
-  :root { --ink: #1d2733; --muted: #5d6b7a; --line: #dde3e8; --bg: #f3f5f7; --card: #fff; --main: #17594a; --low: #a8330f; --low-bg: #fdebe4; }
+  :root { color-scheme: light; --ink: #1d2733; --muted: #5d6b7a; --line: #dde3e8; --bg: #f3f5f7; --card: #fff; --main: #17594a; --low: #a8330f; --low-bg: #fdebe4; --low-fill: #a8330f; }
+  :root[data-theme=dark] { color-scheme: dark; --ink: #e6ecf0; --muted: #a3b1bd; --line: #36444f; --bg: #11181d; --card: #1b252c; --low: #ffa384; --low-bg: #3b221a; }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 system-ui, "Segoe UI", Arial, sans-serif; }
+  /* iPhones show this color when the page is pulled past its top or bottom edge. */
+  html { background: var(--main); }
+  html.lower-half { background: var(--bg); }
+  body { margin: 0; min-height: 100vh; min-height: 100dvh; background: var(--bg); color: var(--ink); font: 16px/1.45 system-ui, "Segoe UI", Arial, sans-serif; }
   main, header > div { max-width: 640px; margin: 0 auto; padding: 12px 16px; }
   header { position: sticky; top: 0; z-index: 1; background: var(--main); color: #fff; }
   header > div { display: flex; align-items: center; justify-content: space-between; }
@@ -24,18 +39,21 @@
   .primary { background: var(--main); border-color: var(--main); color: #fff; font-weight: 600; }
   .danger { color: var(--low); }
   header button { background: transparent; color: #fff; border-color: #ffffff66; }
+  .tools { display: flex; gap: 8px; }
+  #refresh { width: 44px; padding: 0; font-size: 20px; }
   label { display: block; margin: 12px 0 0; font-size: 14px; color: var(--muted); }
   input, select { width: 100%; font-size: 16px; }
   label input, label select { display: block; margin-top: 4px; }
   .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .filters input { grid-column: 1 / -1; }
-  .filters button[aria-pressed=true] { background: var(--low); border-color: var(--low); color: #fff; }
+  .filters button[aria-pressed=true] { background: var(--low-fill); border-color: var(--low-fill); color: #fff; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
   .actions > * { flex: 1 1 auto; }
   ul { list-style: none; margin: 12px 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
   li + li { border-top: 1px solid var(--line); }
   li { padding: 10px 14px; }
   li.item { padding: 0; }
+  .item .go::after { content: '‹'; color: var(--muted); font-size: 22px; line-height: 1; }
   .item button { width: 100%; border: 0; border-radius: 0; background: none; justify-content: space-between; text-align: start; gap: 12px; padding: 10px 14px; }
   .item.low { background: var(--low-bg); }
   .item .count { text-align: end; white-space: nowrap; }
@@ -43,6 +61,8 @@
   .low .count b, .low-text { color: var(--low); }
   small { display: block; color: var(--muted); overflow-wrap: anywhere; }
   .split { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 16px; color: var(--ink); }
+  .check input { width: 22px; min-height: 22px; margin: 0; flex: none; accent-color: var(--main); }
   .stepper { display: flex; gap: 6px; align-items: center; }
   .stepper button { width: 44px; padding: 0; font-size: 22px; }
   .stepper input { width: 76px; text-align: center; padding: 8px 4px; }
@@ -51,14 +71,15 @@
   #install p { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
   #install button { width: 100%; }
   .empty { text-align: center; color: var(--muted); padding: 32px 16px; }
-  dialog { width: min(560px, 100%); max-width: 100%; max-height: 92dvh; border: 0; border-radius: 14px; padding: 16px; margin: auto auto 0; color: var(--ink); }
+  dialog { width: min(560px, 100%); max-width: 100%; max-height: 92dvh; border: 0; border-radius: 14px; padding: 16px; margin: auto auto 0; background: var(--card); color: var(--ink); overscroll-behavior: contain; }
+  dialog::before { content: ''; display: block; width: 40px; height: 5px; border-radius: 3px; margin: -6px auto 10px; background: var(--line); }
   @media (min-width: 600px) { dialog { margin: auto; } }
   dialog::backdrop { background: #0f1a2480; }
-  #toast { position: fixed; inset: auto 16px 20px; max-width: 480px; margin: 0 auto; background: var(--ink); color: #fff; border-radius: 8px; padding: 12px 16px; text-align: center; border: 0; }
+  #toast { position: fixed; inset: auto 16px 20px; max-width: 480px; margin: 0 auto; background: var(--ink); color: var(--card); border-radius: 8px; padding: 12px 16px; text-align: center; border: 0; }
 </style>
 </head>
 <body>
-<header><div><h1>Oranim</h1><button id="menu" hidden>תפריט</button></div></header>
+<header><div><h1>Oranim</h1><span class="tools"><button id="refresh" aria-label="רענון" data-busy="…" hidden>↻</button><button id="menu" hidden>תפריט</button></span></div></header>
 <div id="install" hidden></div>
 <main id="main"></main>
 <dialog id="dialog"></dialog>
@@ -114,7 +135,7 @@
   async function act(button, work) {
     const label = button.textContent;
     button.disabled = true;
-    button.textContent = 'רגע…';
+    button.textContent = button.dataset.busy || 'רגע…';
     try {
       await work();
     } catch (e) {
@@ -126,6 +147,56 @@
     }
   }
   const api = (action, args) => server('api', token, action, args);
+
+  // ---------- Closing a dialog ----------
+
+  let dirty = false; // something was typed and not saved yet
+  dialog.addEventListener('input', event => { if (event.target.matches('input')) dirty = true; });
+
+  function dismiss() {
+    if (!dirty || confirm('לסגור בלי לשמור את השינויים?')) dialog.close();
+  }
+  dialog.addEventListener('cancel', event => { event.preventDefault(); dismiss(); }); // Esc, or Back on Android
+
+  const outside = event => {
+    const box = dialog.getBoundingClientRect();
+    return event.target === dialog && (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom);
+  };
+  let pressedOutside = false; // so that a drag which merely ends outside doesn't close it
+  dialog.addEventListener('pointerdown', event => { pressedOutside = outside(event); });
+  dialog.addEventListener('click', event => { if (pressedOutside && outside(event)) dismiss(); });
+
+  let swipe = null;
+  const pull = distance => { dialog.style.transform = distance ? 'translateY(' + distance + 'px)' : ''; };
+  dialog.addEventListener('touchstart', event => {
+    const touch = event.touches[0];
+    swipe = event.touches.length === 1 && dialog.scrollTop <= 0 && !outside({ target: event.target, clientX: touch.clientX, clientY: touch.clientY })
+      ? { x: touch.clientX, y: touch.clientY, distance: 0, active: false } : null;
+  }, { passive: true });
+  dialog.addEventListener('touchmove', event => {
+    if (!swipe) return;
+    const down = event.touches[0].clientY - swipe.y;
+    if (!swipe.active) {
+      if (down <= 0 || down < Math.abs(event.touches[0].clientX - swipe.x)) { swipe = null; return; }
+      swipe.active = true;
+    }
+    event.preventDefault();
+    swipe.distance = Math.max(0, down);
+    pull(swipe.distance);
+  }, { passive: false });
+  const release = event => {
+    const close = event.type === 'touchend' && swipe && swipe.distance > 90;
+    swipe = null;
+    if (close) dismiss();
+    pull(0);
+  };
+  dialog.addEventListener('touchend', release);
+  dialog.addEventListener('touchcancel', release);
+
+  addEventListener('scroll', () => {
+    const page = document.documentElement;
+    page.classList.toggle('lower-half', scrollY > 0 && scrollY > (page.scrollHeight - innerHeight) / 2);
+  }, { passive: true });
 
   function useData(fresh, message) {
     data = fresh;
@@ -145,7 +216,7 @@
   }
 
   function renderLogin() {
-    $('menu').hidden = true;
+    $('menu').hidden = $('refresh').hidden = true;
     const name = el('input', { autocomplete: 'username', required: true });
     const pin = el('input', { type: 'password', inputMode: 'numeric', maxLength: 6, autocomplete: 'current-password', required: true });
     const submit = el('button', { className: 'primary' }, 'כניסה');
@@ -164,7 +235,7 @@
   // ---------- Item list ----------
 
   function renderList() {
-    $('menu').hidden = false;
+    $('menu').hidden = $('refresh').hidden = false;
     const lowItems = data.items.filter(i => i.low);
     if (!lowItems.length) filter.low = false;
     const list = el('div', {});
@@ -203,20 +274,21 @@
     return el('li', { className: 'item' + (item.low ? ' low' : '') },
       el('button', { onclick: () => openItem(item) },
         el('span', {}, item.name, el('small', {}, ['מק"ט ' + item.number, item.category].filter(Boolean).join(' · '))),
-        el('span', { className: 'count' }, el('b', {}, String(item.total)), ' ' + item.unit,
+        el('span', { className: 'count' }, el('b', {}, String(item.total)),
           item.low ? el('small', { className: 'low-text' }, 'חסר, מינימום ' + item.min) : '')));
   }
 
   function whatsapp(items) {
-    const text = 'מלאי נמוך:\n' + items.map(i => '• ' + i.name + ' (מק"ט ' + i.number + '): נשארו ' + i.total + ' ' + i.unit + ', מינימום ' + i.min).join('\n');
+    const text = 'מלאי נמוך:\n' + items.map(i => '• ' + i.name + ' (מק"ט ' + i.number + '): נשארו ' + i.total + ', מינימום ' + i.min).join('\n');
     return el('a', { className: 'button', target: '_blank', rel: 'noopener', href: 'https://wa.me/' + data.contact.phone + '?text=' + encodeURIComponent(text) }, 'שליחת הודעה בוואטסאפ');
   }
 
   // ---------- Dialogs ----------
 
   function open(title, ...content) {
+    dirty = false;
     dialog.replaceChildren(
-      el('div', { className: 'split' }, el('h2', {}, title), el('button', { onclick: () => dialog.close() }, 'סגירה')),
+      el('div', { className: 'split' }, el('h2', {}, title), el('button', { onclick: dismiss }, 'סגירה')),
       ...content.filter(Boolean));
     if (!dialog.open) dialog.showModal();
     dialog.scrollTop = 0;
@@ -229,26 +301,28 @@
     const save = el('button', { className: 'primary', disabled: true }, 'שמירת כמויות');
     const deltas = () => rows.map(r => ({ location: r.location, delta: r.input.value.trim() === '' ? NaN : Number(r.input.value) - r.before }))
       .filter(c => c.delta !== 0);
-    const update = () => { save.disabled = !deltas().length; };
+    const update = () => { save.disabled = !deltas().length; dirty = !save.disabled; };
 
-    function addRow(location, before) {
+    function addRow({ location, counted }, before) {
       const input = el('input', { type: 'number', min: 0, step: 'any', inputMode: 'decimal', value: before, ariaLabel: 'כמות ב' + location, oninput: update });
       const step = n => () => { input.value = Math.max(0, Math.round(((Number(input.value) || 0) + n) * 1000) / 1000); update(); };
       rows.push({ location, before, input });
-      list.append(el('li', { className: 'split' }, el('span', {}, location), el('span', { className: 'stepper' },
+      list.append(el('li', { className: 'split' }, el('span', {}, location, counted ? '' : el('small', {}, 'לא נספר בסה"כ')), el('span', { className: 'stepper' },
         el('button', { onclick: step(1), ariaLabel: 'הוספת 1' }, '+'), input, el('button', { onclick: step(-1), ariaLabel: 'הורדת 1' }, '−'))));
     }
-    item.stock.forEach(s => addRow(s.location, s.qty));
+    item.stock.forEach(s => addRow(s, s.qty));
 
-    const place = el('input', { placeholder: 'מיקום נוסף', ariaLabel: 'מיקום נוסף' });
-    place.setAttribute('list', 'places');
-    const add = el('button', {}, 'הוספה');
-    add.onclick = () => {
-      const location = place.value.trim();
-      if (!location) return toast('צריך להזין שם מיקום.');
-      if (rows.some(r => r.location === location)) return toast('המיקום כבר מופיע.');
-      addRow(location, 0);
-      place.value = '';
+    // Picking a location adds a row for it. Only locations that aren't shown yet are offered.
+    const place = el('select', { ariaLabel: 'הוספת מיקום' });
+    const fillPlaces = () => {
+      const free = sortedLocations().filter(l => !rows.some(r => r.location === l.name));
+      place.replaceChildren(el('option', { value: '' }, 'הוספת מיקום…'), ...free.map(l => el('option', { value: l.name }, l.name)));
+      place.hidden = !free.length;
+    };
+    fillPlaces();
+    place.onchange = () => {
+      addRow({ location: place.value, counted: data.locations.find(l => l.name === place.value).counted }, 0);
+      fillPlaces();
       rows[rows.length - 1].input.select();
     };
     save.onclick = () => {
@@ -258,31 +332,30 @@
     };
 
     open(item.name,
-      el('small', {}, ['מק"ט ' + item.number, item.category, 'סה"כ ' + item.total + ' ' + item.unit, item.min === null ? '' : 'מינימום ' + item.min].filter(Boolean).join(' · ')),
-      item.stock.length ? null : el('p', {}, 'עדיין לא נרשמה כמות. יש להוסיף מיקום ולהזין כמות.'),
+      el('small', {}, ['מק"ט ' + item.number, item.category, 'סה"כ ' + item.total, item.min === null ? '' : 'מינימום ' + item.min].filter(Boolean).join(' · ')),
+      item.stock.length ? null : el('p', {}, data.locations.length ? 'עדיין לא נרשמה כמות. יש לבחור מיקום ולהזין כמות.'
+        : 'אין עדיין מיקומים. ' + (isAdmin() ? 'אפשר להוסיף אותם בתפריט > מיקומים.' : 'רק מנהלים יכולים להוסיף אותם.')),
       list,
-      el('div', { className: 'split' }, place, add),
-      options('places', distinct(data.items.flatMap(i => i.stock.map(s => s.location)))),
+      place,
       el('div', { className: 'actions' }, save,
         item.low && data.contact.phone ? whatsapp([item]) : '',
         isAdmin() ? el('button', { onclick: () => editItem(item) }, 'עריכת פריט') : ''));
   }
 
   function editItem(item) {
-    const current = item || { number: '', name: '', category: '', unit: '', min: null };
+    const current = item || { number: '', name: '', category: '', min: null };
     const input = (key, props) => el('input', Object.assign({ value: current[key] === null ? '' : current[key] }, props));
     const f = {
       number: input('number', { required: true }),
       name: input('name', { required: true }),
       category: input('category'),
-      unit: input('unit', { placeholder: 'למשל: קופסאות, ק"ג' }),
       min: input('min', { type: 'number', min: 0, step: 'any', inputMode: 'decimal' }),
     };
     f.category.setAttribute('list', 'categories');
     const save = el('button', { className: 'primary' }, 'שמירה');
     const form = el('form', {},
       el('label', {}, 'מק"ט', f.number), el('label', {}, 'שם', f.name), el('label', {}, 'קטגוריה', f.category),
-      el('label', {}, 'יחידה', f.unit), el('label', {}, 'התראה כשהכמות הכוללת יורדת ל־ (ריק = ללא התראה)', f.min),
+      el('label', {}, 'התראה כשהכמות הכוללת יורדת ל־ (ריק = ללא התראה)', f.min),
       options('categories', distinct(data.items.map(i => i.category))),
       el('div', { className: 'actions' }, save));
     form.onsubmit = event => {
@@ -306,16 +379,88 @@
     open(item ? 'עריכת פריט' : 'פריט חדש', form);
   }
 
+  $('refresh').onclick = () => act($('refresh'), async () => useData(await api('list')));
+
+  // One row of a menu-like list; "run" gets the label, so it can show progress there.
+  function row(label, run, detail) {
+    const text = el('span', {}, label);
+    const button = el('button', { className: 'go' }, el('span', {}, text, detail ? el('small', {}, detail) : ''));
+    button.onclick = () => run(text);
+    return el('li', { className: 'item' }, button);
+  }
+
   $('menu').onclick = () => {
-    const entry = (label, run) => { const b = el('button', {}, label); b.onclick = () => run(b); return b; };
-    open(data.me.name, el('div', { className: 'actions' },
-      entry('רענון', b => act(b, async () => useData(await api('list')))),
-      entry('ייצוא ושיתוף', openExport),
-      entry('היסטוריה', b => act(b, async () => openHistory(await api('history')))),
-      isAdmin() ? entry('משתמשים', b => act(b, async () => openUsers(await api('users')))) : '',
-      isAdmin() ? entry('איש קשר להתראות', openContact) : '',
-      entry('יציאה', logout)));
+    const look = el('select', {}, el('option', { value: 'auto' }, 'כמו בטלפון'), el('option', { value: 'light' }, 'בהיר'), el('option', { value: 'dark' }, 'כהה'));
+    look.value = theme.get();
+    look.onchange = () => theme.set(look.value);
+    open(data.me.name,
+      el('ul', {},
+        row('מיקומים', openLocations),
+        row('ייצוא ושיתוף', openExport),
+        row('היסטוריה', b => act(b, async () => openHistory(await api('history')))),
+        isAdmin() ? row('ניהול', openAdmin, 'משתמשים, איש קשר להתראות') : ''),
+      el('label', {}, 'תצוגה', look),
+      el('div', { className: 'actions' }, el('button', { onclick: logout }, 'יציאה מהחשבון')));
   };
+
+  function openAdmin() {
+    open('ניהול', el('ul', {},
+      row('משתמשים', b => act(b, async () => openUsers(await api('users')))),
+      row('איש קשר להתראות', openContact)));
+  }
+
+  // ---------- Locations ----------
+
+  const sortedLocations = () => [...data.locations].sort((a, b) => a.name.localeCompare(b.name, 'he'));
+  const itemsIn = name => data.items.map(i => ({ item: i, qty: (i.stock.find(s => s.location === name) || { qty: 0 }).qty }))
+    .filter(x => x.qty).sort((a, b) => a.item.name.localeCompare(b.item.name, 'he'));
+
+  function openLocations() {
+    open('מיקומים',
+      data.locations.length ? el('ul', {}, ...sortedLocations().map(l => {
+        const count = itemsIn(l.name).length;
+        return row(l.name, () => openLocation(l), (count === 0 ? 'ריק' : count === 1 ? 'פריט אחד' : count + ' פריטים') + (l.counted ? '' : ' · לא נספר בסה"כ'));
+      })) : el('p', { className: 'empty' }, 'אין עדיין מיקומים.'),
+      isAdmin() ? el('div', { className: 'actions' }, el('button', { className: 'primary', onclick: () => editLocation(null) }, 'מיקום חדש')) : null);
+  }
+
+  function openLocation(location) {
+    const here = itemsIn(location.name);
+    open(location.name,
+      location.counted ? null : el('small', {}, 'המלאי כאן לא נספר בסה"כ ולא משפיע על ההתראות.'),
+      here.length ? el('ul', {}, ...here.map(({ item, qty }) => el('li', { className: 'split' },
+        el('span', {}, item.name, el('small', {}, 'מק"ט ' + item.number)), el('span', { className: 'count' }, el('b', {}, String(qty))))))
+        : el('p', { className: 'empty' }, 'אין כרגע פריטים במיקום הזה.'),
+      el('div', { className: 'actions' }, el('button', { onclick: openLocations }, 'לכל המיקומים'),
+        isAdmin() ? el('button', { onclick: () => editLocation(location) }, 'עריכת מיקום') : ''));
+  }
+
+  function editLocation(location) {
+    const name = el('input', { value: location ? location.name : '', required: true });
+    const counted = el('input', { type: 'checkbox', checked: location ? location.counted : true });
+    const save = el('button', { className: 'primary' }, 'שמירה');
+    const form = el('form', {}, el('label', {}, 'שם המיקום', name),
+      el('label', { className: 'check' }, counted, 'המלאי כאן נספר בסה"כ'),
+      el('small', {}, 'רק מלאי שנספר בסה"כ קובע מתי נשלחת התראה.'),
+      el('div', { className: 'actions' }, save));
+    form.onsubmit = event => {
+      event.preventDefault();
+      act(save, async () => {
+        useData(await api('saveLocation', { original: location && location.name, name: name.value, counted: counted.checked }), 'נשמר.');
+        openLocations();
+      });
+    };
+    if (location) {
+      const remove = el('button', { type: 'button', className: 'danger' }, 'מחיקת המיקום');
+      remove.onclick = () => {
+        if (confirm('למחוק את המיקום "' + location.name + '"?')) {
+          act(remove, async () => { useData(await api('deleteLocation', { name: location.name }), 'המיקום נמחק.'); openLocations(); });
+        }
+      };
+      form.lastChild.append(remove);
+    }
+    open(location ? 'עריכת מיקום' : 'מיקום חדש', form);
+  }
 
   function openHistory(rows) {
     open('100 הפעולות האחרונות', rows.length
