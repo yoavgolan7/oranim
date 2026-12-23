@@ -34,7 +34,7 @@
   header { position: sticky; top: 0; z-index: 1; background: var(--main); color: #fff; }
   header > div { display: flex; align-items: center; justify-content: space-between; }
   h1, h2 { margin: 0; font-size: 20px; }
-  button, input, select, .button { font: inherit; min-height: 44px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); padding: 8px 14px; }
+  button, input, select, textarea, .button { font: inherit; min-height: 44px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); padding: 8px 14px; }
   button, .button { cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
   [hidden] { display: none !important; }
   button:disabled { opacity: .5; cursor: default; }
@@ -45,7 +45,13 @@
   .tools { display: flex; gap: 8px; }
   #refresh { width: 44px; padding: 0; font-size: 20px; }
   label { display: block; margin: 12px 0 0; font-size: 14px; color: var(--muted); }
-  input, select { width: 100%; font-size: 16px; }
+  input, select, textarea { width: 100%; font-size: 16px; }
+  h3 { margin: 20px 0 0; font-size: 16px; }
+  .entry { display: flex; gap: 8px; margin-top: 8px; }
+  .entry button { flex: none; width: 44px; padding: 0; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  .chips button { min-height: 36px; padding: 4px 12px; font-size: 14px; border-radius: 18px; }
+  .preview { white-space: pre-line; overflow-wrap: anywhere; border-inline-start: 3px solid var(--line); padding-inline-start: 10px; }
   label input, label select { display: block; margin-top: 4px; }
   .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .filters input { grid-column: 1 / -1; }
@@ -234,7 +240,7 @@
   }
 
   let dirty = false; // something was typed and not saved yet
-  dialog.addEventListener('input', event => { if (event.target.matches('input')) dirty = true; });
+  dialog.addEventListener('input', event => { if (event.target.matches('input, textarea')) dirty = true; });
 
   function dismiss(close) {
     if (!closing && (!dirty || confirm('לסגור בלי לשמור את השינויים?'))) close();
@@ -249,7 +255,7 @@
   const pull = distance => { sheet.style.transform = distance ? 'translateY(' + distance + 'px)' : ''; };
   sheet.addEventListener('touchstart', event => {
     const touch = event.touches[0];
-    swipe = !moving.length && event.touches.length === 1 && sheet.scrollTop <= 0
+    swipe = !moving.length && !event.target.closest('textarea') && event.touches.length === 1 && sheet.scrollTop <= 0
       ? { x: touch.clientX, y: touch.clientY, distance: 0, active: false } : null;
   }, { passive: true });
   sheet.addEventListener('touchmove', event => {
@@ -336,7 +342,7 @@
         [i.name, i.number, ...i.stock.map(s => s.location)].some(v => v.toLowerCase().includes(text)))
         .sort((a, b) => a.name.localeCompare(b.name, 'he'));
       list.replaceChildren(
-        ...(filter.low && data.contact.phone ? [el('div', { className: 'actions' }, whatsapp(shown))] : []),
+        ...(filter.low && isAdmin() ? [whatsapp(shown)] : []),
         shown.length ? el('ul', {}, ...shown.map(itemRow))
           : el('p', { className: 'empty' }, data.items.length ? 'לא נמצאו פריטים מתאימים.' : 'הרשימה ריקה.'));
     }
@@ -357,9 +363,31 @@
           item.low ? el('small', { className: 'low-text' }, 'חסר, מינימום ' + item.min) : '')));
   }
 
+  const phonesOf = item => item.contact.phones.length ? item.contact.phones : data.contact.phones;
+
+  // What an admin can put in an item's message, and what each becomes.
+  const blanks = { '{פריט}': i => i.name, '{נשארו}': i => i.total, '{מינימום}': i => i.min === null ? '' : i.min, '{מקט}': i => i.number };
+  const fillIn = (message, item) => Object.entries(blanks).reduce((text, [blank, value]) => text.split(blank).join(value(item)), message);
+
+  // Items without a message of their own share the standard one.
+  function messageFor(items) {
+    const plain = items.filter(i => !i.contact.message);
+    return [
+      ...(plain.length ? ['מלאי נמוך:\n' + plain.map(i => '• ' + i.name + ' (מק"ט ' + i.number + '): נשארו ' + i.total + ', מינימום ' + i.min).join('\n')] : []),
+      ...items.filter(i => i.contact.message).map(i => fillIn(i.contact.message, i)),
+    ].join('\n\n');
+  }
+
+  // One button per person, because WhatsApp opens one chat at a time. Each gets only their own items.
   function whatsapp(items) {
-    const text = 'מלאי נמוך:\n' + items.map(i => '• ' + i.name + ' (מק"ט ' + i.number + '): נשארו ' + i.total + ', מינימום ' + i.min).join('\n');
-    return el('a', { className: 'button', target: '_blank', rel: 'noopener', href: 'https://wa.me/' + data.contact.phone + '?text=' + encodeURIComponent(text) }, 'שליחת הודעה בוואטסאפ');
+    const people = new Map();
+    items.forEach(item => phonesOf(item).forEach(p => {
+      const person = people.get(p.phone) || { name: '', items: [] };
+      people.set(p.phone, { name: person.name || p.name, items: person.items.concat(item) });
+    }));
+    return el('div', { className: 'actions' }, ...[...people].map(([phone, { name, items: theirs }]) =>
+      el('a', { className: 'button', target: '_blank', rel: 'noopener', href: 'https://wa.me/' + phone + '?text=' + encodeURIComponent(messageFor(theirs)) },
+        'וואטסאפ: ' + (name || '\u2066+' + phone + '\u2069'))));
   }
 
   // ---------- Dialogs ----------
@@ -416,9 +444,13 @@
         : 'אין עדיין מיקומים. ' + (isAdmin() ? 'אפשר להוסיף אותם בתפריט > מיקומים.' : 'רק מנהלים יכולים להוסיף אותם.')),
       list,
       place,
-      el('div', { className: 'actions' }, save,
-        item.low && data.contact.phone ? whatsapp([item]) : '',
-        isAdmin() ? el('button', { onclick: () => editItem(item) }, 'עריכת פריט') : ''));
+      el('div', { className: 'actions' }, save),
+      ...(isAdmin() ? [
+        item.low ? whatsapp([item]) : null,
+        el('div', { className: 'actions' },
+          el('button', { onclick: () => editItem(item) }, 'עריכת פריט'),
+          el('button', { onclick: () => openItemContact(item) }, 'אנשי קשר והודעה')),
+      ] : []));
   }
 
   function editItem(item) {
@@ -477,7 +509,7 @@
         row('מיקומים', openLocations),
         row('ייצוא ושיתוף', openExport),
         row('היסטוריה', b => act(b, async () => openHistory(await api('history')))),
-        isAdmin() ? row('ניהול', openAdmin, 'משתמשים, איש קשר להתראות') : ''),
+        isAdmin() ? row('ניהול', openAdmin, 'משתמשים, אנשי קשר') : ''),
       el('label', {}, 'תצוגה', look),
       el('div', { className: 'actions' }, el('button', { onclick: logout }, 'יציאה מהחשבון')));
   };
@@ -485,7 +517,7 @@
   function openAdmin() {
     open('ניהול', el('ul', {},
       row('משתמשים', b => act(b, async () => openUsers(await api('users')))),
-      row('איש קשר להתראות', openContact)));
+      row('אנשי קשר כלליים', openContact, 'לכל פריט שלא הוגדרו לו אנשי קשר משלו')));
   }
 
   // ---------- Locations ----------
@@ -589,16 +621,76 @@
     })), el('p', {}, 'הוספת משתמש. שם קיים יקבל את הקוד וההרשאה החדשים.'), form);
   }
 
-  function openContact() {
-    const email = el('input', { type: 'email', value: data.contact.email, dir: 'ltr' });
-    const phone = el('input', { type: 'tel', value: data.contact.phone, placeholder: '972501234567', dir: 'ltr' });
+  // A list of input lines that can grow and shrink. "make" returns the inputs of one line.
+  function lineEditor(values, make, addLabel) {
+    const lines = [];
+    const box = el('div', {});
+    const add = value => {
+      const line = make(value);
+      const node = el('div', { className: 'entry' }, ...line, el('button', { type: 'button', ariaLabel: 'הסרה', onclick: () => { lines.splice(lines.indexOf(line), 1); node.remove(); dirty = true; } }, '✕'));
+      lines.push(line);
+      box.append(node);
+      return line;
+    };
+    values.forEach(add);
+    const more = el('button', { type: 'button', onclick: () => add()[0].focus() }, addLabel);
+    return { node: el('div', {}, box, el('div', { className: 'chips' }, more)), read: () => lines.map(line => line.map(input => input.value)) };
+  }
+
+  function contactFields(contact) {
+    const emails = lineEditor(contact.emails, (value = '') => [el('input', { type: 'email', value, dir: 'ltr', ariaLabel: 'אימייל' })], '+ אימייל');
+    const phones = lineEditor(contact.phones, (value = { name: '', phone: '' }) => [
+      el('input', { value: value.name, placeholder: 'שם', ariaLabel: 'שם' }),
+      el('input', { type: 'tel', value: value.phone, placeholder: '972501234567', dir: 'ltr', ariaLabel: 'מספר וואטסאפ, כולל קידומת מדינה' }),
+    ], '+ מספר');
+    return {
+      emails: emails.node, phones: phones.node,
+      read: () => ({ emails: emails.read().map(([email]) => email), phones: phones.read().map(([name, phone]) => ({ name, phone })) }),
+    };
+  }
+
+  function contactForm(fields, extra, submit) {
     const save = el('button', { className: 'primary' }, 'שמירה');
-    const form = el('form', {}, el('label', {}, 'אימייל (נשלח אוטומטית)', email), el('label', {}, 'וואטסאפ, כולל קידומת מדינה (שליחה בלחיצה)', phone), el('div', { className: 'actions' }, save));
+    const form = el('form', {}, ...fields, ...extra, el('div', { className: 'actions' }, save));
     form.onsubmit = event => {
       event.preventDefault();
-      act(save, async () => useData(await api('saveContact', { email: email.value, phone: phone.value }), 'נשמר.'));
+      act(save, async () => useData(await submit(), 'נשמר.'));
     };
-    open('איש קשר להתראות', form);
+    return form;
+  }
+
+  function openContact() {
+    const f = contactFields(data.contact);
+    open('אנשי קשר כלליים',
+      el('small', {}, 'לכל פריט שלא הוגדרו לו אנשי קשר משלו.'),
+      contactForm([
+        el('h3', {}, 'אימייל'), el('small', {}, 'נשלח אוטומטית כשפריט מגיע למינימום.'), f.emails,
+        el('h3', {}, 'וואטסאפ'), el('small', {}, 'מנהלים שולחים בלחיצה. המספר כולל קידומת מדינה.'), f.phones,
+      ], [], () => api('saveContact', f.read())));
+  }
+
+  function openItemContact(item) {
+    const f = contactFields(item.contact);
+    const fallback = names => 'ריק = אנשי הקשר הכלליים' + (names.length ? ' (' + names.join(', ') + ')' : ', שעדיין לא הוגדרו') + '.';
+    const message = el('textarea', { value: item.contact.message, rows: 4, maxLength: 1000, placeholder: 'ריק = הודעת המלאי הרגילה', ariaLabel: 'הודעת וואטסאפ' });
+    const preview = el('small', { className: 'preview' });
+    const show = () => { preview.textContent = messageFor([Object.assign({}, item, { contact: { message: message.value.trim() } })]); };
+    message.oninput = show;
+    show();
+    const chip = (label, blank) => el('button', { type: 'button', onclick: () => {
+      message.setRangeText(blank, message.selectionStart, message.selectionEnd, 'end');
+      dirty = true;
+      show();
+      message.focus();
+    } }, label);
+    open('אנשי קשר: ' + item.name, contactForm([
+      el('h3', {}, 'אימייל'), el('small', {}, fallback(data.contact.emails)), f.emails,
+      el('h3', {}, 'וואטסאפ'), el('small', {}, fallback(data.contact.phones.map(p => p.name || p.phone))), f.phones,
+    ], [
+      el('h3', {}, 'הודעת וואטסאפ לפריט הזה'),
+      el('div', { className: 'chips' }, chip('+ שם הפריט', '{פריט}'), chip('+ כמה נשארו', '{נשארו}'), chip('+ מינימום', '{מינימום}'), chip('+ מק"ט', '{מקט}')),
+      message, el('small', { style: 'margin-top:8px' }, 'כך ההודעה תיראה עכשיו:'), preview,
+    ], () => api('saveItemContact', Object.assign({ number: item.number, message: message.value }, f.read()))));
   }
 
   // ---------- Install ----------
