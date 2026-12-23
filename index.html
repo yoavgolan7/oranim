@@ -23,10 +23,13 @@
   :root { color-scheme: light; --ink: #1d2733; --muted: #5d6b7a; --line: #dde3e8; --bg: #f3f5f7; --card: #fff; --main: #17594a; --low: #a8330f; --low-bg: #fdebe4; --low-fill: #a8330f; }
   :root[data-theme=dark] { color-scheme: dark; --ink: #e6ecf0; --muted: #a3b1bd; --line: #36444f; --bg: #11181d; --card: #1b252c; --low: #ffa384; --low-bg: #3b221a; }
   * { box-sizing: border-box; }
-  /* iPhones show this color when the page is pulled past its top or bottom edge. */
+  /* iPhones show this color when the page is pulled past its top or bottom edge.
+     A background on body would override it, so the page color is on #page instead. */
   html { background: var(--main); }
   html.lower-half { background: var(--bg); }
-  body { margin: 0; min-height: 100vh; min-height: 100dvh; background: var(--bg); color: var(--ink); font: 16px/1.45 system-ui, "Segoe UI", Arial, sans-serif; }
+  #page { flex: 1; background: var(--bg); }
+  header::before { content: ''; position: absolute; inset: auto 0 100%; height: 50vh; background: var(--main); }
+  body { margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; color: var(--ink); font: 16px/1.45 system-ui, "Segoe UI", Arial, sans-serif; }
   main, header > div { max-width: 640px; margin: 0 auto; padding: 12px 16px; }
   header { position: sticky; top: 0; z-index: 1; background: var(--main); color: #fff; }
   header > div { display: flex; align-items: center; justify-content: space-between; }
@@ -71,18 +74,23 @@
   #install p { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
   #install button { width: 100%; }
   .empty { text-align: center; color: var(--muted); padding: 32px 16px; }
-  dialog { width: min(560px, 100%); max-width: 100%; max-height: 92dvh; border: 0; border-radius: 14px; padding: 16px; margin: auto auto 0; background: var(--card); color: var(--ink); overscroll-behavior: contain; }
-  dialog::before { content: ''; display: block; width: 40px; height: 5px; border-radius: 3px; margin: -6px auto 10px; background: var(--line); }
-  @media (min-width: 600px) { dialog { margin: auto; } }
-  dialog::backdrop { background: #0f1a2480; }
+  /* The dialog itself is the shade over the whole screen, so tapping it works on every phone. The visible part is #sheet. */
+  dialog { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; padding: 0; overflow: hidden; background: #0f1a2480; cursor: pointer; }
+  dialog[open] { display: flex; }
+  dialog::backdrop { background: none; }
+  #sheet { width: min(560px, 100%); max-height: 92vh; max-height: 92dvh; overflow-y: auto; border-radius: 14px; padding: 16px; margin: auto auto 0; background: var(--card); color: var(--ink); overscroll-behavior: contain; cursor: auto; }
+  #sheet::before { content: ''; display: block; width: 40px; height: 5px; border-radius: 3px; margin: -6px auto 10px; background: var(--line); }
+  @media (min-width: 600px) { #sheet { margin: auto; } }
   #toast { position: fixed; inset: auto 16px 20px; max-width: 480px; margin: 0 auto; background: var(--ink); color: var(--card); border-radius: 8px; padding: 12px 16px; text-align: center; border: 0; }
 </style>
 </head>
 <body>
 <header><div><h1>Oranim</h1><span class="tools"><button id="refresh" aria-label="רענון" data-busy="…" hidden>↻</button><button id="menu" hidden>תפריט</button></span></div></header>
+<div id="page">
 <div id="install" hidden></div>
 <main id="main"></main>
-<dialog id="dialog"></dialog>
+</div>
+<dialog id="dialog"><div id="sheet"></div></dialog>
 <div id="toast" popover="manual" role="status"></div>
 <script>
 (function () {
@@ -90,6 +98,7 @@
   const API_URL = 'https://script.google.com/macros/s/AKfycbxBoBiVC0wWQVjylsQYAVCbDgl4_jPktA8Jo2P6XUtfsWcEO2iRJmPQLJ_SQk-U3unR6Q/exec';
   const $ = id => document.getElementById(id);
   const dialog = $('dialog');
+  const sheet = $('sheet');
   // Some private browsing modes block storage; then a new visit needs a new login.
   const store = {
     get() { try { return localStorage.getItem('token'); } catch (e) { return null; } },
@@ -148,32 +157,51 @@
   }
   const api = (action, args) => server('api', token, action, args);
 
-  // ---------- Closing a dialog ----------
+  // ---------- Showing and closing the dialog ----------
+
+  // The sheet slides between its place and just below the screen, while the shade fades.
+  function slide(opening) {
+    const below = { transform: 'translateY(' + (innerHeight - sheet.getBoundingClientRect().top) + 'px)' };
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const timing = { duration: calm ? 0 : opening ? 260 : 200, easing: opening ? 'cubic-bezier(.2, .8, .2, 1)' : 'ease-in', fill: opening ? 'none' : 'forwards' };
+    const order = frames => opening ? frames : frames.reverse();
+    return [
+      sheet.animate(order([below, { transform: 'none' }]), timing),
+      dialog.animate(order([{ backgroundColor: 'transparent' }, { backgroundColor: '#0f1a2480' }]), timing),
+    ];
+  }
+
+  let closing = null;
+  function show() {
+    if (closing) { closing.forEach(a => a.cancel()); closing = null; } // reopened on the way down: stay in place
+    if (!dialog.open) { dialog.showModal(); slide(true); }
+  }
+  function hide() {
+    if (!dialog.open || closing) return;
+    closing = slide(false);
+    closing[0].onfinish = () => { dialog.close(); closing.forEach(a => a.cancel()); closing = null; };
+  }
 
   let dirty = false; // something was typed and not saved yet
   dialog.addEventListener('input', event => { if (event.target.matches('input')) dirty = true; });
 
-  function dismiss() {
-    if (!dirty || confirm('לסגור בלי לשמור את השינויים?')) dialog.close();
+  function dismiss(close) {
+    if (!closing && (!dirty || confirm('לסגור בלי לשמור את השינויים?'))) close();
   }
-  dialog.addEventListener('cancel', event => { event.preventDefault(); dismiss(); }); // Esc, or Back on Android
+  dialog.addEventListener('cancel', event => { event.preventDefault(); dismiss(hide); }); // Esc, or Back on Android
 
-  const outside = event => {
-    const box = dialog.getBoundingClientRect();
-    return event.target === dialog && (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom);
-  };
   let pressedOutside = false; // so that a drag which merely ends outside doesn't close it
-  dialog.addEventListener('pointerdown', event => { pressedOutside = outside(event); });
-  dialog.addEventListener('click', event => { if (pressedOutside && outside(event)) dismiss(); });
+  dialog.addEventListener('pointerdown', event => { pressedOutside = event.target === dialog; });
+  dialog.addEventListener('click', event => { if (pressedOutside && event.target === dialog) dismiss(hide); });
 
   let swipe = null;
-  const pull = distance => { dialog.style.transform = distance ? 'translateY(' + distance + 'px)' : ''; };
-  dialog.addEventListener('touchstart', event => {
+  const pull = distance => { sheet.style.transform = distance ? 'translateY(' + distance + 'px)' : ''; };
+  sheet.addEventListener('touchstart', event => {
     const touch = event.touches[0];
-    swipe = event.touches.length === 1 && dialog.scrollTop <= 0 && !outside({ target: event.target, clientX: touch.clientX, clientY: touch.clientY })
+    swipe = event.touches.length === 1 && sheet.scrollTop <= 0
       ? { x: touch.clientX, y: touch.clientY, distance: 0, active: false } : null;
   }, { passive: true });
-  dialog.addEventListener('touchmove', event => {
+  sheet.addEventListener('touchmove', event => {
     if (!swipe) return;
     const down = event.touches[0].clientY - swipe.y;
     if (!swipe.active) {
@@ -187,11 +215,11 @@
   const release = event => {
     const close = event.type === 'touchend' && swipe && swipe.distance > 90;
     swipe = null;
-    if (close) dismiss();
+    if (close) dismiss(() => dialog.close());
     pull(0);
   };
-  dialog.addEventListener('touchend', release);
-  dialog.addEventListener('touchcancel', release);
+  sheet.addEventListener('touchend', release);
+  sheet.addEventListener('touchcancel', release);
 
   addEventListener('scroll', () => {
     const page = document.documentElement;
@@ -200,7 +228,7 @@
 
   function useData(fresh, message) {
     data = fresh;
-    dialog.close();
+    hide();
     renderList();
     if (fresh.warning || message) toast(fresh.warning || message);
   }
@@ -211,7 +239,7 @@
     token = null;
     data = null;
     store.set(null);
-    dialog.close();
+    hide();
     renderLogin();
   }
 
@@ -287,11 +315,11 @@
 
   function open(title, ...content) {
     dirty = false;
-    dialog.replaceChildren(
-      el('div', { className: 'split' }, el('h2', {}, title), el('button', { onclick: dismiss }, 'סגירה')),
+    sheet.replaceChildren(
+      el('div', { className: 'split' }, el('h2', {}, title), el('button', { onclick: () => dismiss(hide) }, 'סגירה')),
       ...content.filter(Boolean));
-    if (!dialog.open) dialog.showModal();
-    dialog.scrollTop = 0;
+    show();
+    sheet.scrollTop = 0;
   }
 
   // Each location shows its new quantity; saving sends only the difference.
