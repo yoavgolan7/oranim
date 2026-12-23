@@ -74,13 +74,34 @@
   #install p { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
   #install button { width: 100%; }
   .empty { text-align: center; color: var(--muted); padding: 32px 16px; }
-  /* The dialog itself is the shade over the whole screen, so tapping it works on every phone. The visible part is #sheet. */
-  dialog { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; padding: 0; overflow: hidden; background: #0f1a2480; cursor: pointer; }
+  /* The dialog covers the whole screen: #shade is the dark area, which closes it when tapped, and #sheet is the visible part.
+     Only transform and opacity are animated, because phones can do those without redrawing the page. */
+  dialog { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; padding: 0; overflow: hidden; background: none; outline: none; }
+  #shade { position: absolute; inset: 0; background: #0f1a2480; cursor: pointer; will-change: opacity; }
   dialog[open] { display: flex; }
   dialog::backdrop { background: none; }
-  #sheet { width: min(560px, 100%); max-height: 92vh; max-height: 92dvh; overflow-y: auto; border-radius: 14px; padding: 16px; margin: auto auto 0; background: var(--card); color: var(--ink); overscroll-behavior: contain; cursor: auto; }
+  #sheet { position: relative; will-change: transform; width: min(560px, 100%); max-height: 92vh; max-height: 92dvh; overflow-y: auto; border-radius: 14px; padding: 16px; margin: auto auto 0; background: var(--card); color: var(--ink); overscroll-behavior: contain; }
   #sheet::before { content: ''; display: block; width: 40px; height: 5px; border-radius: 3px; margin: -6px auto 10px; background: var(--line); }
   @media (min-width: 600px) { #sheet { margin: auto; } }
+  /* Loading: an interceptor meets a rocket. Both are drawn nose at 0,0 and pointing right, then moved to the meeting point 105,85. */
+  #loader { display: block; width: min(260px, 70vw); margin: 12vh auto 0; overflow: visible; }
+  #loader .interceptor { transform: translate(75px, 132px) rotate(-57.6deg); animation: intercept 1.6s infinite; }
+  #loader .rocket { transform: translate(143px, 51px) rotate(138.6deg); animation: fall 1.6s infinite; }
+  #loader .blast { opacity: 0; animation: blast 1.6s ease-out infinite; }
+  #loader .sparks { opacity: 0; stroke-dasharray: 5 60; animation: sparks 1.6s ease-out infinite; }
+  @keyframes intercept {
+    0% { transform: translate(17px, 223px) rotate(-57.6deg); opacity: 1; animation-timing-function: cubic-bezier(.5, 0, .9, .7); }
+    50% { transform: translate(105px, 85px) rotate(-57.6deg); opacity: 1; }
+    50.1%, 100% { transform: translate(105px, 85px) rotate(-57.6deg); opacity: 0; }
+  }
+  @keyframes fall {
+    0% { transform: translate(218px, -15px) rotate(138.6deg); opacity: 1; animation-timing-function: linear; }
+    50% { transform: translate(105px, 85px) rotate(138.6deg); opacity: 1; }
+    50.1%, 100% { transform: translate(105px, 85px) rotate(138.6deg); opacity: 0; }
+  }
+  @keyframes blast { 0%, 49.9% { transform: scale(.1); opacity: 0; } 50% { transform: scale(.3); opacity: 1; } 65% { transform: scale(1); opacity: 1; } 85%, 100% { transform: scale(1.15); opacity: 0; } }
+  @keyframes sparks { 0%, 49.9% { stroke-dashoffset: 9; opacity: 0; } 50% { stroke-dashoffset: 5; opacity: 1; } 85%, 100% { stroke-dashoffset: -28; opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { #loader * { animation: none !important; } }
   #toast { position: fixed; inset: auto 16px 20px; max-width: 480px; margin: 0 auto; background: var(--ink); color: var(--card); border-radius: 8px; padding: 12px 16px; text-align: center; border: 0; }
 </style>
 </head>
@@ -88,9 +109,27 @@
 <header><div><h1>Oranim</h1><span class="tools"><button id="refresh" aria-label="רענון" data-busy="…" hidden>↻</button><button id="menu" hidden>תפריט</button></span></div></header>
 <div id="page">
 <div id="install" hidden></div>
-<main id="main"></main>
+<main id="main">
+<svg id="loader" viewBox="0 0 200 200" role="img" aria-label="טוען">
+  <g class="rocket">
+    <path d="M-62 0H-34" stroke="var(--muted)" stroke-width="3" stroke-linecap="round" opacity=".35"/>
+    <path d="M-24 -4L-32 -9V9L-24 4Z" fill="var(--muted)"/>
+    <path d="M0 0Q-6 -5 -12 -5H-30V5H-12Q-6 5 0 0Z" fill="var(--muted)"/>
+  </g>
+  <g class="interceptor">
+    <path d="M-72 0H-42" stroke="#2f6fd6" stroke-width="3" stroke-linecap="round" opacity=".35"/>
+    <path d="M-28 -3L-38 -9V9L-28 3ZM-14 -3L-19 -7V7L-14 3Z" fill="#2f6fd6"/>
+    <path d="M0 0Q-5 -4 -11 -4H-37V4H-11Q-5 4 0 0Z" fill="#fff" stroke="#2f6fd6" stroke-width="1.5"/>
+    <path d="M0 0Q-5 -4 -11 -4V4Q-5 4 0 0Z" fill="#2f6fd6"/>
+  </g>
+  <g transform="translate(105 85)">
+    <g class="blast"><path d="M26 4L14 8L17 22L5 14L-6 25L-9 12L-24 12L-14 1L-25 -10L-10 -10L-8 -25L2 -13L13 -23L12 -8Z" fill="#f2a33a"/><path d="M12 2L5 6L2 12L-4 6L-12 5L-6 -2L-7 -10L1 -6L8 -9L6 -2Z" fill="#fff3d6"/></g>
+    <path class="sparks" fill="none" stroke="#f2a33a" stroke-width="3" stroke-linecap="round" d="M8 2L46 12M3 8L13 36M-4 7L-22 42M-8 2L-38 10M-7 -4L-40 -23M-1 -8L-5 -38M6 -5L35 -30"/>
+  </g>
+</svg>
+</main>
 </div>
-<dialog id="dialog"><div id="sheet"></div></dialog>
+<dialog id="dialog" autofocus><div id="shade"></div><div id="sheet"></div></dialog>
 <div id="toast" popover="manual" role="status"></div>
 <script>
 (function () {
@@ -99,6 +138,7 @@
   const $ = id => document.getElementById(id);
   const dialog = $('dialog');
   const sheet = $('sheet');
+  const shade = $('shade');
   // Some private browsing modes block storage; then a new visit needs a new login.
   const store = {
     get() { try { return localStorage.getItem('token'); } catch (e) { return null; } },
@@ -160,26 +200,37 @@
   // ---------- Showing and closing the dialog ----------
 
   // The sheet slides between its place and just below the screen, while the shade fades.
-  function slide(opening) {
-    const below = { transform: 'translateY(' + (innerHeight - sheet.getBoundingClientRect().top) + 'px)' };
+  let moving = []; // animations in progress
+  let closing = false;
+  function settle() {
+    moving.forEach(a => a.cancel());
+    moving = [];
+    closing = false;
+    sheet.style.transform = shade.style.opacity = '';
+  }
+  function slide(opening, done) {
+    const below = 'translateY(' + Math.ceil(innerHeight - sheet.getBoundingClientRect().top) + 'px)';
     const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const timing = { duration: calm ? 0 : opening ? 260 : 200, easing: opening ? 'cubic-bezier(.2, .8, .2, 1)' : 'ease-in', fill: opening ? 'none' : 'forwards' };
+    const timing = { duration: calm ? 0 : opening ? 300 : 200, easing: opening ? 'cubic-bezier(.32, .72, 0, 1)' : 'ease-in', fill: 'forwards' };
+    // Really start from below, or iPhones may show the sheet in its final place for one frame first.
+    if (opening) { sheet.style.transform = below; shade.style.opacity = 0; }
     const order = frames => opening ? frames : frames.reverse();
-    return [
-      sheet.animate(order([below, { transform: 'none' }]), timing),
-      dialog.animate(order([{ backgroundColor: 'transparent' }, { backgroundColor: '#0f1a2480' }]), timing),
+    moving = [
+      sheet.animate(order([{ transform: below }, { transform: 'translateY(0)' }]), timing),
+      shade.animate(order([{ opacity: 0 }, { opacity: 1 }]), timing),
     ];
+    moving[0].onfinish = done;
   }
 
-  let closing = null;
   function show() {
-    if (closing) { closing.forEach(a => a.cancel()); closing = null; } // reopened on the way down: stay in place
-    if (!dialog.open) { dialog.showModal(); slide(true); }
+    if (closing) settle(); // reopened on the way down: stay in place
+    if (!dialog.open) { dialog.showModal(); slide(true, settle); }
   }
   function hide() {
     if (!dialog.open || closing) return;
-    closing = slide(false);
-    closing[0].onfinish = () => { dialog.close(); closing.forEach(a => a.cancel()); closing = null; };
+    settle();
+    closing = true;
+    slide(false, () => { dialog.close(); settle(); });
   }
 
   let dirty = false; // something was typed and not saved yet
@@ -191,14 +242,14 @@
   dialog.addEventListener('cancel', event => { event.preventDefault(); dismiss(hide); }); // Esc, or Back on Android
 
   let pressedOutside = false; // so that a drag which merely ends outside doesn't close it
-  dialog.addEventListener('pointerdown', event => { pressedOutside = event.target === dialog; });
-  dialog.addEventListener('click', event => { if (pressedOutside && event.target === dialog) dismiss(hide); });
+  dialog.addEventListener('pointerdown', event => { pressedOutside = event.target === shade; });
+  shade.addEventListener('click', () => { if (pressedOutside) dismiss(hide); });
 
   let swipe = null;
   const pull = distance => { sheet.style.transform = distance ? 'translateY(' + distance + 'px)' : ''; };
   sheet.addEventListener('touchstart', event => {
     const touch = event.touches[0];
-    swipe = event.touches.length === 1 && sheet.scrollTop <= 0
+    swipe = !moving.length && event.touches.length === 1 && sheet.scrollTop <= 0
       ? { x: touch.clientX, y: touch.clientY, distance: 0, active: false } : null;
   }, { passive: true });
   sheet.addEventListener('touchmove', event => {
@@ -568,8 +619,9 @@
 
   if (!token) renderLogin();
   else {
-    $('main').replaceChildren(el('p', { className: 'empty' }, 'טוען…'));
-    api('list').then(fresh => useData(fresh)).catch(e => {
+    // The page starts with the loading animation in place. Let the first interception finish, even if the data is quicker.
+    const intercepted = new Promise(done => setTimeout(done, 1400));
+    Promise.all([api('list'), intercepted]).then(([fresh]) => useData(fresh)).catch(e => {
       if (e.message.includes('LOGIN_REQUIRED')) return logout();
       $('main').replaceChildren(el('p', { className: 'empty' }, 'הטעינה נכשלה. כדאי לבדוק את החיבור ולרענן את הדף.'));
     });
