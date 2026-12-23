@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oranim</title>
+<meta name="theme-color" content="#17594a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+  :root { --ink: #1d2733; --muted: #5d6b7a; --line: #dde3e8; --bg: #f3f5f7; --card: #fff; --main: #17594a; --low: #a8330f; --low-bg: #fdebe4; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 system-ui, "Segoe UI", Arial, sans-serif; }
+  main, header > div { max-width: 640px; margin: 0 auto; padding: 12px 16px; }
+  header { position: sticky; top: 0; z-index: 1; background: var(--main); color: #fff; }
+  header > div { display: flex; align-items: center; justify-content: space-between; }
+  h1, h2 { margin: 0; font-size: 20px; }
+  button, input, select, .button { font: inherit; min-height: 44px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); padding: 8px 14px; }
+  button, .button { cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+  [hidden] { display: none !important; }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 3px solid #e0a100; outline-offset: 1px; }
+  .primary { background: var(--main); border-color: var(--main); color: #fff; font-weight: 600; }
+  .danger { color: var(--low); }
+  header button { background: transparent; color: #fff; border-color: #ffffff66; }
+  label { display: block; margin: 12px 0 0; font-size: 14px; color: var(--muted); }
+  input, select { width: 100%; font-size: 16px; }
+  label input, label select { display: block; margin-top: 4px; }
+  .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .filters input { grid-column: 1 / -1; }
+  .filters button[aria-pressed=true] { background: var(--low); border-color: var(--low); color: #fff; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .actions > * { flex: 1 1 auto; }
+  ul { list-style: none; margin: 12px 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  li + li { border-top: 1px solid var(--line); }
+  li { padding: 10px 14px; }
+  li.item { padding: 0; }
+  .item button { width: 100%; border: 0; border-radius: 0; background: none; justify-content: space-between; text-align: start; gap: 12px; padding: 10px 14px; }
+  .item.low { background: var(--low-bg); }
+  .item .count { text-align: end; white-space: nowrap; }
+  .count b { font-size: 20px; font-variant-numeric: tabular-nums; }
+  .low .count b, .low-text { color: var(--low); }
+  small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+  .split { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .stepper { display: flex; gap: 6px; align-items: center; }
+  .stepper button { width: 44px; padding: 0; font-size: 22px; }
+  .stepper input { width: 76px; text-align: center; padding: 8px 4px; }
+  .note { background: var(--low-bg); color: var(--low); border-radius: 8px; padding: 10px 14px; margin: 12px 0; }
+  #install { max-width: 640px; margin: 12px auto 0; padding: 0 16px; }
+  #install p { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
+  #install button { width: 100%; }
+  .empty { text-align: center; color: var(--muted); padding: 32px 16px; }
+  dialog { width: min(560px, 100%); max-width: 100%; max-height: 92dvh; border: 0; border-radius: 14px; padding: 16px; margin: auto auto 0; color: var(--ink); }
+  @media (min-width: 600px) { dialog { margin: auto; } }
+  dialog::backdrop { background: #0f1a2480; }
+  #toast { position: fixed; inset: auto 16px 20px; max-width: 480px; margin: 0 auto; background: var(--ink); color: #fff; border-radius: 8px; padding: 12px 16px; text-align: center; border: 0; }
+</style>
+</head>
+<body>
+<header><div><h1>Oranim</h1><button id="menu" hidden>תפריט</button></div></header>
+<div id="install" hidden></div>
+<main id="main"></main>
+<dialog id="dialog"></dialog>
+<div id="toast" popover="manual" role="status"></div>
+<script>
+(function () {
+  // The Apps Script web app that holds the data.
+  const API_URL = 'https://script.google.com/macros/s/AKfycbxBoBiVC0wWQVjylsQYAVCbDgl4_jPktA8Jo2P6XUtfsWcEO2iRJmPQLJ_SQk-U3unR6Q/exec';
+  const $ = id => document.getElementById(id);
+  const dialog = $('dialog');
+  // Some private browsing modes block storage; then a new visit needs a new login.
+  const store = {
+    get() { try { return localStorage.getItem('token'); } catch (e) { return null; } },
+    set(v) { try { v ? localStorage.setItem('token', v) : localStorage.removeItem('token'); } catch (e) {} },
+  };
+  let token = store.get();
+  let data = null;
+  const filter = { text: '', category: '', low: false };
+
+  // el('button', { onclick }, 'text', childNode...) - text is never parsed as HTML
+  function el(tag, props, ...children) {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children.filter(c => c !== null && c !== ''));
+    return node;
+  }
+  const options = (id, values) => { const list = el('datalist', { id }); list.append(...values.map(value => el('option', { value }))); return list; };
+  const distinct = values => [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'he'));
+  const isAdmin = () => data.me.role === 'admin';
+
+  let toastTimer;
+  function toast(text) {
+    const box = $('toast');
+    box.textContent = text;
+    if (box.matches(':popover-open')) box.hidePopover(); // reopen so it sits above an open dialog
+    box.showPopover();
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => box.hidePopover(), 5000);
+  }
+
+  // The body goes as plain text, because Apps Script can't answer the extra check browsers make before sending JSON.
+  async function server(name, ...args) {
+    let reply;
+    try {
+      reply = await (await fetch(API_URL, { method: 'POST', body: JSON.stringify({ name, args }) })).json();
+    } catch (e) {
+      throw new Error('אין תקשורת עם השרת. כדאי לבדוק את החיבור לאינטרנט ולנסות שוב.');
+    }
+    if (reply.error) throw new Error(reply.error);
+    return reply.result;
+  }
+
+  // Runs a server action from a button: disables it while waiting and shows any error.
+  async function act(button, work) {
+    const label = button.textContent;
+    button.disabled = true;
+    button.textContent = 'רגע…';
+    try {
+      await work();
+    } catch (e) {
+      if (e.message.includes('LOGIN_REQUIRED')) return logout();
+      toast(e.message);
+    } finally {
+      button.disabled = false;
+      button.textContent = label;
+    }
+  }
+  const api = (action, args) => server('api', token, action, args);
+
+  function useData(fresh, message) {
+    data = fresh;
+    dialog.close();
+    renderList();
+    if (fresh.warning || message) toast(fresh.warning || message);
+  }
+
+  // ---------- Login ----------
+
+  function logout() {
+    token = null;
+    data = null;
+    store.set(null);
+    dialog.close();
+    renderLogin();
+  }
+
+  function renderLogin() {
+    $('menu').hidden = true;
+    const name = el('input', { autocomplete: 'username', required: true });
+    const pin = el('input', { type: 'password', inputMode: 'numeric', maxLength: 6, autocomplete: 'current-password', required: true });
+    const submit = el('button', { className: 'primary' }, 'כניסה');
+    const form = el('form', {}, el('label', {}, 'שם', name), el('label', {}, 'קוד אישי (6 ספרות)', pin), el('div', { className: 'actions' }, submit));
+    form.onsubmit = event => {
+      event.preventDefault();
+      act(submit, async () => {
+        token = await server('login', name.value, pin.value);
+        store.set(token);
+        useData(await api('list'));
+      });
+    };
+    $('main').replaceChildren(form);
+  }
+
+  // ---------- Item list ----------
+
+  function renderList() {
+    $('menu').hidden = false;
+    const lowItems = data.items.filter(i => i.low);
+    if (!lowItems.length) filter.low = false;
+    const list = el('div', {});
+    const search = el('input', { type: 'search', placeholder: 'חיפוש לפי שם, מק"ט או מיקום', value: filter.text, ariaLabel: 'חיפוש' });
+    search.oninput = () => { filter.text = search.value; fill(); };
+    const category = el('select', { ariaLabel: 'קטגוריה' }, el('option', { value: '' }, 'כל הקטגוריות'));
+    category.append(...distinct(data.items.map(i => i.category)).map(c => el('option', { value: c }, c)));
+    category.value = filter.category;
+    if (category.selectedIndex < 0) category.value = filter.category = '';
+    category.onchange = () => { filter.category = category.value; fill(); };
+    const low = el('button', { disabled: !lowItems.length }, 'חסרים (' + lowItems.length + ')');
+    low.onclick = () => { filter.low = !filter.low; fill(); };
+
+    function fill() {
+      low.ariaPressed = String(filter.low);
+      const text = filter.text.trim().toLowerCase();
+      const shown = data.items.filter(i =>
+        (!filter.low || i.low) && (!filter.category || i.category === filter.category) &&
+        [i.name, i.number, ...i.stock.map(s => s.location)].some(v => v.toLowerCase().includes(text)))
+        .sort((a, b) => a.name.localeCompare(b.name, 'he'));
+      list.replaceChildren(
+        ...(filter.low && data.contact.phone ? [el('div', { className: 'actions' }, whatsapp(shown))] : []),
+        shown.length ? el('ul', {}, ...shown.map(itemRow))
+          : el('p', { className: 'empty' }, data.items.length ? 'לא נמצאו פריטים מתאימים.' : 'הרשימה ריקה.'));
+    }
+    fill();
+
+    $('main').replaceChildren(
+      ...data.problems.map(p => el('div', { className: 'note' }, p)),
+      el('div', { className: 'filters' }, search, category, low),
+      list,
+      ...(isAdmin() ? [el('div', { className: 'actions' }, el('button', { className: 'primary', onclick: () => editItem(null) }, 'פריט חדש'))] : []));
+  }
+
+  function itemRow(item) {
+    return el('li', { className: 'item' + (item.low ? ' low' : '') },
+      el('button', { onclick: () => openItem(item) },
+        el('span', {}, item.name, el('small', {}, ['מק"ט ' + item.number, item.category].filter(Boolean).join(' · '))),
+        el('span', { className: 'count' }, el('b', {}, String(item.total)), ' ' + item.unit,
+          item.low ? el('small', { className: 'low-text' }, 'חסר, מינימום ' + item.min) : '')));
+  }
+
+  function whatsapp(items) {
+    const text = 'מלאי נמוך:\n' + items.map(i => '• ' + i.name + ' (מק"ט ' + i.number + '): נשארו ' + i.total + ' ' + i.unit + ', מינימום ' + i.min).join('\n');
+    return el('a', { className: 'button', target: '_blank', rel: 'noopener', href: 'https://wa.me/' + data.contact.phone + '?text=' + encodeURIComponent(text) }, 'שליחת הודעה בוואטסאפ');
+  }
+
+  // ---------- Dialogs ----------
+
+  function open(title, ...content) {
+    dialog.replaceChildren(
+      el('div', { className: 'split' }, el('h2', {}, title), el('button', { onclick: () => dialog.close() }, 'סגירה')),
+      ...content.filter(Boolean));
+    if (!dialog.open) dialog.showModal();
+    dialog.scrollTop = 0;
+  }
+
+  // Each location shows its new quantity; saving sends only the difference.
+  function openItem(item) {
+    const rows = [];
+    const list = el('ul', {});
+    const save = el('button', { className: 'primary', disabled: true }, 'שמירת כמויות');
+    const deltas = () => rows.map(r => ({ location: r.location, delta: r.input.value.trim() === '' ? NaN : Number(r.input.value) - r.before }))
+      .filter(c => c.delta !== 0);
+    const update = () => { save.disabled = !deltas().length; };
+
+    function addRow(location, before) {
+      const input = el('input', { type: 'number', min: 0, step: 'any', inputMode: 'decimal', value: before, ariaLabel: 'כמות ב' + location, oninput: update });
+      const step = n => () => { input.value = Math.max(0, Math.round(((Number(input.value) || 0) + n) * 1000) / 1000); update(); };
+      rows.push({ location, before, input });
+      list.append(el('li', { className: 'split' }, el('span', {}, location), el('span', { className: 'stepper' },
+        el('button', { onclick: step(1), ariaLabel: 'הוספת 1' }, '+'), input, el('button', { onclick: step(-1), ariaLabel: 'הורדת 1' }, '−'))));
+    }
+    item.stock.forEach(s => addRow(s.location, s.qty));
+
+    const place = el('input', { placeholder: 'מיקום נוסף', ariaLabel: 'מיקום נוסף' });
+    place.setAttribute('list', 'places');
+    const add = el('button', {}, 'הוספה');
+    add.onclick = () => {
+      const location = place.value.trim();
+      if (!location) return toast('צריך להזין שם מיקום.');
+      if (rows.some(r => r.location === location)) return toast('המיקום כבר מופיע.');
+      addRow(location, 0);
+      place.value = '';
+      rows[rows.length - 1].input.select();
+    };
+    save.onclick = () => {
+      const changes = deltas();
+      if (changes.some(c => !Number.isFinite(c.delta))) return toast('צריך להזין כמות בכל מיקום.');
+      act(save, async () => useData(await api('change', { number: item.number, changes }), 'נשמר.'));
+    };
+
+    open(item.name,
+      el('small', {}, ['מק"ט ' + item.number, item.category, 'סה"כ ' + item.total + ' ' + item.unit, item.min === null ? '' : 'מינימום ' + item.min].filter(Boolean).join(' · ')),
+      item.stock.length ? null : el('p', {}, 'עדיין לא נרשמה כמות. יש להוסיף מיקום ולהזין כמות.'),
+      list,
+      el('div', { className: 'split' }, place, add),
+      options('places', distinct(data.items.flatMap(i => i.stock.map(s => s.location)))),
+      el('div', { className: 'actions' }, save,
+        item.low && data.contact.phone ? whatsapp([item]) : '',
+        isAdmin() ? el('button', { onclick: () => editItem(item) }, 'עריכת פריט') : ''));
+  }
+
+  function editItem(item) {
+    const current = item || { number: '', name: '', category: '', unit: '', min: null };
+    const input = (key, props) => el('input', Object.assign({ value: current[key] === null ? '' : current[key] }, props));
+    const f = {
+      number: input('number', { required: true }),
+      name: input('name', { required: true }),
+      category: input('category'),
+      unit: input('unit', { placeholder: 'למשל: קופסאות, ק"ג' }),
+      min: input('min', { type: 'number', min: 0, step: 'any', inputMode: 'decimal' }),
+    };
+    f.category.setAttribute('list', 'categories');
+    const save = el('button', { className: 'primary' }, 'שמירה');
+    const form = el('form', {},
+      el('label', {}, 'מק"ט', f.number), el('label', {}, 'שם', f.name), el('label', {}, 'קטגוריה', f.category),
+      el('label', {}, 'יחידה', f.unit), el('label', {}, 'התראה כשהכמות הכוללת יורדת ל־ (ריק = ללא התראה)', f.min),
+      options('categories', distinct(data.items.map(i => i.category))),
+      el('div', { className: 'actions' }, save));
+    form.onsubmit = event => {
+      event.preventDefault();
+      const args = { original: item && item.number };
+      Object.keys(f).forEach(key => { args[key] = f[key].value; });
+      act(save, async () => {
+        useData(await api('saveItem', args), 'נשמר.');
+        if (!item) openItem(data.items.find(i => i.number === args.number.trim()));
+      });
+    };
+    if (item) {
+      const remove = el('button', { type: 'button', className: 'danger' }, 'מחיקת הפריט');
+      remove.onclick = () => {
+        if (confirm('למחוק את "' + item.name + '" ואת כל הכמויות שלו?')) {
+          act(remove, async () => useData(await api('deleteItem', { number: item.number }), 'הפריט נמחק.'));
+        }
+      };
+      form.lastChild.append(remove);
+    }
+    open(item ? 'עריכת פריט' : 'פריט חדש', form);
+  }
+
+  $('menu').onclick = () => {
+    const entry = (label, run) => { const b = el('button', {}, label); b.onclick = () => run(b); return b; };
+    open(data.me.name, el('div', { className: 'actions' },
+      entry('רענון', b => act(b, async () => useData(await api('list')))),
+      entry('ייצוא ושיתוף', openExport),
+      entry('היסטוריה', b => act(b, async () => openHistory(await api('history')))),
+      isAdmin() ? entry('משתמשים', b => act(b, async () => openUsers(await api('users')))) : '',
+      isAdmin() ? entry('איש קשר להתראות', openContact) : '',
+      entry('יציאה', logout)));
+  };
+
+  function openHistory(rows) {
+    open('100 הפעולות האחרונות', rows.length
+      ? el('ul', {}, ...rows.map(r => el('li', {}, [r.action, r.item].filter(Boolean).join(': '),
+          el('small', {}, r.details), el('small', {}, r.user + ' · ' + r.time))))
+      : el('p', { className: 'empty' }, 'עדיין אין פעולות.'));
+  }
+
+  // Preparing and sharing are separate taps, because phones only allow sharing right after a tap.
+  function openExport() {
+    const result = el('div', { className: 'actions' });
+    const make = (label, format) => {
+      const button = el('button', {}, label);
+      button.onclick = () => act(button, async () => {
+        const f = await api('export', { format });
+        const bytes = Uint8Array.from(atob(f.base64), c => c.charCodeAt(0));
+        const file = new File([bytes], f.name, { type: f.mime });
+        const share = el('button', { className: 'primary' }, 'שיתוף');
+        share.onclick = () => navigator.share({ files: [file] })
+          .catch(e => { if (e.name !== 'AbortError') toast('השיתוף לא זמין כאן. אפשר להוריד ולשתף את הקובץ.'); });
+        result.replaceChildren(
+          el('a', { className: 'button', href: URL.createObjectURL(file), download: f.name }, 'הורדת ' + label),
+          ...(navigator.canShare && navigator.canShare({ files: [file] }) ? [share] : []));
+      });
+      return button;
+    };
+    open('ייצוא ושיתוף', el('p', {}, 'איזה קובץ להכין?'),
+      el('div', { className: 'actions' }, make('Excel', 'xlsx'), make('PDF', 'pdf'), make('CSV', 'csv')), result);
+  }
+
+  function openUsers(users) {
+    const name = el('input', { required: true });
+    const pin = el('input', { required: true, inputMode: 'numeric', maxLength: 6, pattern: '\\d{6}', title: '6 ספרות', autocomplete: 'off' });
+    const role = el('select', {}, el('option', { value: 'member' }, 'חבר/ה: עדכון כמויות וייצוא'), el('option', { value: 'admin' }, 'מנהל/ת: הכול'));
+    const save = el('button', { className: 'primary' }, 'שמירת משתמש');
+    const form = el('form', {}, el('label', {}, 'שם', name), el('label', {}, 'קוד אישי (6 ספרות)', pin), el('label', {}, 'הרשאה', role), el('div', { className: 'actions' }, save));
+    form.onsubmit = event => {
+      event.preventDefault();
+      act(save, async () => { openUsers(await api('saveUser', { name: name.value, pin: pin.value, role: role.value })); toast('נשמר.'); });
+    };
+    open('משתמשים', el('ul', {}, ...users.map(u => {
+      const remove = el('button', { className: 'danger' }, 'הסרה');
+      remove.onclick = () => {
+        if (confirm('להסיר את ' + u.name + '?')) act(remove, async () => openUsers(await api('removeUser', { name: u.name })));
+      };
+      return el('li', { className: 'split' }, el('span', {}, u.name, el('small', {}, u.role === 'admin' ? 'מנהל/ת' : 'חבר/ה')), remove);
+    })), el('p', {}, 'הוספת משתמש. שם קיים יקבל את הקוד וההרשאה החדשים.'), form);
+  }
+
+  function openContact() {
+    const email = el('input', { type: 'email', value: data.contact.email, dir: 'ltr' });
+    const phone = el('input', { type: 'tel', value: data.contact.phone, placeholder: '972501234567', dir: 'ltr' });
+    const save = el('button', { className: 'primary' }, 'שמירה');
+    const form = el('form', {}, el('label', {}, 'אימייל (נשלח אוטומטית)', email), el('label', {}, 'וואטסאפ, כולל קידומת מדינה (שליחה בלחיצה)', phone), el('div', { className: 'actions' }, save));
+    form.onsubmit = event => {
+      event.preventDefault();
+      act(save, async () => useData(await api('saveContact', { email: email.value, phone: phone.value }), 'נשמר.'));
+    };
+    open('איש קשר להתראות', form);
+  }
+
+  // ---------- Install ----------
+
+  const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const isApple = /iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  if (isApple && !installed) {
+    $('install').append(el('p', {}, 'להתקנה באייפון: פתיחת הקישור ב־Safari, לחיצה על כפתור השיתוף ואז "הוספה למסך הבית".'));
+    $('install').hidden = false;
+  }
+  window.addEventListener('beforeinstallprompt', event => {
+    event.preventDefault();
+    $('install').replaceChildren(el('button', { onclick: () => { $('install').hidden = true; event.prompt(); } }, 'התקנת האפליקציה'));
+    $('install').hidden = false;
+  });
+
+  // ---------- Start ----------
+
+  if (!token) renderLogin();
+  else {
+    $('main').replaceChildren(el('p', { className: 'empty' }, 'טוען…'));
+    api('list').then(fresh => useData(fresh)).catch(e => {
+      if (e.message.includes('LOGIN_REQUIRED')) return logout();
+      $('main').replaceChildren(el('p', { className: 'empty' }, 'הטעינה נכשלה. כדאי לבדוק את החיבור ולרענן את הדף.'));
+    });
+  }
+})();
+</script>
+</body>
+</html>
