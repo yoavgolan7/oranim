@@ -162,7 +162,6 @@
     node.append(...children.filter(c => c !== null && c !== ''));
     return node;
   }
-  const options = (id, values) => { const list = el('datalist', { id }); list.append(...values.map(value => el('option', { value }))); return list; };
   const distinct = values => [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'he'));
   const isAdmin = () => data.me.role === 'admin';
 
@@ -478,15 +477,14 @@
     const f = {
       number: input('number', { required: true }),
       name: input('name', { required: true }),
-      category: input('category'),
+      category: el('select', { required: true }, el('option', { value: '' }, 'בחירת קטגוריה…'), ...data.categories.map(c => el('option', { value: c }, c))),
       min: input('min', { type: 'number', min: 0, step: 'any', inputMode: 'decimal' }),
     };
-    f.category.setAttribute('list', 'categories');
+    f.category.value = data.categories.includes(current.category) ? current.category : '';
     const save = el('button', { className: 'primary' }, 'שמירה');
     const form = el('form', {},
       el('label', {}, 'מק"ט', f.number), el('label', {}, 'שם', f.name), el('label', {}, 'קטגוריה', f.category),
       el('label', {}, 'התראה כשהכמות הכוללת יורדת ל־ (ריק = ללא התראה)', f.min),
-      options('categories', distinct(data.items.map(i => i.category))),
       el('div', { className: 'actions' }, save));
     form.onsubmit = event => {
       event.preventDefault();
