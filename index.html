@@ -141,6 +141,8 @@
 (function () {
   // The Apps Script web app that holds the data.
   const API_URL = 'https://script.google.com/macros/s/AKfycbxBoBiVC0wWQVjylsQYAVCbDgl4_jPktA8Jo2P6XUtfsWcEO2iRJmPQLJ_SQk-U3unR6Q/exec';
+  // Turns on Google sign-in. Must be the same as the script property "googleClientId".
+  const GOOGLE_CLIENT_ID = '';
   const $ = id => document.getElementById(id);
   const dialog = $('dialog');
   const sheet = $('sheet');
@@ -300,16 +302,33 @@
     renderLogin();
   }
 
-  function renderLogin() {
+  // With Google sign-in: first the Google account, then the PIN.
+  function renderGoogle() {
+    const box = el('div', {});
+    const status = el('p', { className: 'empty' }, 'טוען את הכניסה עם Google…');
+    $('main').replaceChildren(el('p', {}, 'כניסה עם חשבון Google שאושר על ידי מנהל/ת:'), box, status);
+    const show = () => {
+      google.accounts.id.initialize({ client_id: GOOGLE_CLIENT_ID, callback: reply => renderLogin(reply.credential) });
+      google.accounts.id.renderButton(box, { size: 'large', locale: 'he' });
+      status.remove();
+    };
+    if (window.google) return show();
+    document.head.append(el('script', { src: 'https://accounts.google.com/gsi/client', onload: show,
+      onerror: () => { status.textContent = 'הכניסה עם Google לא נטענה. כדאי לבדוק את החיבור ולרענן את הדף.'; } }));
+  }
+
+  function renderLogin(credential) {
     $('menu').hidden = $('refresh').hidden = true;
+    if (GOOGLE_CLIENT_ID && !credential) return renderGoogle();
     const name = el('input', { autocomplete: 'username', required: true });
     const pin = el('input', { type: 'password', inputMode: 'numeric', maxLength: 6, autocomplete: 'current-password', required: true });
     const submit = el('button', { className: 'primary' }, 'כניסה');
-    const form = el('form', {}, el('label', {}, 'שם', name), el('label', {}, 'קוד אישי (6 ספרות)', pin), el('div', { className: 'actions' }, submit));
+    const form = el('form', {}, credential ? '' : el('label', {}, 'שם', name), el('label', {}, 'קוד אישי (6 ספרות)', pin),
+      el('div', { className: 'actions' }, submit, credential ? el('button', { type: 'button', onclick: () => renderLogin() }, 'חשבון Google אחר') : ''));
     form.onsubmit = event => {
       event.preventDefault();
       act(submit, async () => {
-        token = await server('login', name.value, pin.value);
+        token = await server('login', name.value, pin.value, credential);
         store.set(token);
         useData(await api('list'));
       });
@@ -507,7 +526,7 @@
     open(data.me.name,
       el('ul', {},
         row('מיקומים', openLocations),
-        row('ייצוא ושיתוף', openExport),
+        isAdmin() ? row('ייצוא ושיתוף', openExport) : '',
         row('היסטוריה', b => act(b, async () => openHistory(await api('history')))),
         isAdmin() ? row('ניהול', openAdmin, 'משתמשים, אנשי קשר') : ''),
       el('label', {}, 'תצוגה', look),
@@ -604,21 +623,24 @@
 
   function openUsers(users) {
     const name = el('input', { required: true });
-    const pin = el('input', { required: true, inputMode: 'numeric', maxLength: 6, pattern: '\\d{6}', title: '6 ספרות', autocomplete: 'off' });
-    const role = el('select', {}, el('option', { value: 'member' }, 'חבר/ה: עדכון כמויות וייצוא'), el('option', { value: 'admin' }, 'מנהל/ת: הכול'));
+    const email = el('input', { type: 'email', dir: 'ltr', autocomplete: 'off' });
+    const pin = el('input', { inputMode: 'numeric', maxLength: 6, pattern: '\\d{6}', title: '6 ספרות', autocomplete: 'off' });
+    const role = el('select', {}, el('option', { value: 'member' }, 'חבר/ה: עדכון כמויות'), el('option', { value: 'admin' }, 'מנהל/ת: הכול'));
+    // Typing an existing name keeps that person's role, unless it is changed on purpose.
+    name.oninput = () => { const known = users.find(u => u.name === name.value.trim()); if (known) role.value = known.role; };
     const save = el('button', { className: 'primary' }, 'שמירת משתמש');
-    const form = el('form', {}, el('label', {}, 'שם', name), el('label', {}, 'קוד אישי (6 ספרות)', pin), el('label', {}, 'הרשאה', role), el('div', { className: 'actions' }, save));
+    const form = el('form', {}, el('label', {}, 'שם', name), el('label', {}, 'חשבון Google לכניסה', email), el('label', {}, 'קוד אישי (6 ספרות)', pin), el('label', {}, 'הרשאה', role), el('div', { className: 'actions' }, save));
     form.onsubmit = event => {
       event.preventDefault();
-      act(save, async () => { openUsers(await api('saveUser', { name: name.value, pin: pin.value, role: role.value })); toast('נשמר.'); });
+      act(save, async () => { openUsers(await api('saveUser', { name: name.value, email: email.value, pin: pin.value, role: role.value })); toast('נשמר.'); });
     };
     open('משתמשים', el('ul', {}, ...users.map(u => {
       const remove = el('button', { className: 'danger' }, 'הסרה');
       remove.onclick = () => {
         if (confirm('להסיר את ' + u.name + '?')) act(remove, async () => openUsers(await api('removeUser', { name: u.name })));
       };
-      return el('li', { className: 'split' }, el('span', {}, u.name, el('small', {}, u.role === 'admin' ? 'מנהל/ת' : 'חבר/ה')), remove);
-    })), el('p', {}, 'הוספת משתמש. שם קיים יקבל את הקוד וההרשאה החדשים.'), form);
+      return el('li', { className: 'split' }, el('span', {}, u.name, el('small', {}, (u.role === 'admin' ? 'מנהל/ת' : 'חבר/ה') + ' · ' + (u.email || 'בלי חשבון Google'))), remove);
+    })), el('p', {}, 'הוספה או עדכון של משתמש. בשם קיים, קוד או חשבון Google שיישארו ריקים לא ישתנו.'), form);
   }
 
   // A list of input lines that can grow and shrink. "make" returns the inputs of one line.
