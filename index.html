@@ -142,7 +142,7 @@
   // The Apps Script web app that holds the data.
   const API_URL = 'https://script.google.com/macros/s/AKfycbxBoBiVC0wWQVjylsQYAVCbDgl4_jPktA8Jo2P6XUtfsWcEO2iRJmPQLJ_SQk-U3unR6Q/exec';
   // Turns on Google sign-in. Must be the same as the script property "googleClientId".
-  const GOOGLE_CLIENT_ID = '';
+  const GOOGLE_CLIENT_ID = '639567594001-qitd9bkdkj0t2ab4j0qlq6i2sn3apci6.apps.googleusercontent.com';
   const $ = id => document.getElementById(id);
   const dialog = $('dialog');
   const sheet = $('sheet');
@@ -303,9 +303,10 @@
 
   // With Google sign-in: first the Google account, then the PIN.
   function renderGoogle() {
-    const box = el('div', {});
+    const box = el('div', { style: 'color-scheme: light' }); // Without this, dark mode puts a white box behind Google's button.
     const status = el('p', { className: 'empty' }, 'טוען את הכניסה עם Google…');
-    $('main').replaceChildren(el('p', {}, 'כניסה עם חשבון Google שאושר על ידי מנהל/ת:'), box, status);
+    $('main').replaceChildren(el('p', {}, 'כניסה עם חשבון Google שאושר על ידי מנהל/ת:'), box, status,
+      el('p', {}, el('small', {}, 'רק כתובת האימייל משמשת, כדי לבדוק שיש לך הרשאה. ', el('a', { href: 'privacy.html' }, 'מדיניות פרטיות'))));
     const show = () => {
       google.accounts.id.initialize({ client_id: GOOGLE_CLIENT_ID, callback: reply => renderLogin(reply.credential) });
       google.accounts.id.renderButton(box, { size: 'large', locale: 'he' });
