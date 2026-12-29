@@ -59,6 +59,7 @@
   .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
   .tabs button[aria-pressed=true] { background: var(--main); border-color: var(--main); color: #fff; font-weight: 600; }
   .kinds { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+  main { position: relative; overflow-x: clip; } /* hides the lists while they slide past the edge */
   .kinds button { background: none; border: 0; border-bottom: 3px solid transparent; border-radius: 0; color: var(--muted); }
   .kinds button[aria-pressed=true] { border-bottom-color: var(--main); color: var(--ink); font-weight: 600; }
   .ok-text { color: var(--ok); }
@@ -547,7 +548,10 @@
   }
 
   $('refresh').onclick = () => act($('refresh'), async () => {
-    if (view === 'stock') useData(await api('list')); else useChecks(await checkApi('inspections'));
+    if (view === 'stock') return useData(await api('list'));
+    const asked = kind;
+    const fresh = await checkApi('inspections');
+    if (kind === asked) useChecks(fresh);
   });
 
   // One row of a menu-like list; "run" gets the label, so it can show progress there.
@@ -593,11 +597,32 @@
 
   function loadChecks(button, wanted) {
     act(button, async () => {
-      const fresh = await api('inspections', { kind: wanted });
-      view = 'checks';
-      kind = wanted;
-      useChecks(fresh);
+      $('main').inert = true; // nothing of the old kind can be opened while the new one loads
+      try {
+        const fresh = await api('inspections', { kind: wanted });
+        const old = kind !== wanted && $('checks');
+        view = 'checks';
+        kind = wanted;
+        useChecks(fresh);
+        if (old) slideChecks(old);
+      } finally {
+        $('main').inert = false;
+      }
     });
+  }
+
+  // The new list comes in from the side of its button and pushes the old one out.
+  function slideChecks(old) {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const fresh = $('checks');
+    old.id = '';
+    old.inert = true;
+    old.style.cssText = 'position:absolute;top:' + fresh.offsetTop + 'px;left:' + fresh.offsetLeft + 'px;width:' + fresh.offsetWidth + 'px';
+    $('main').append(old);
+    const away = (kind === 'final' ? -1 : 1) * $('main').offsetWidth;
+    const timing = { duration: 280, easing: 'cubic-bezier(.32, .72, 0, 1)', fill: 'backwards' };
+    fresh.animate([{ transform: 'translateX(' + away + 'px)' }, { transform: 'none' }], timing);
+    old.animate([{ transform: 'none' }, { transform: 'translateX(' + -away + 'px)' }], timing).onfinish = () => old.remove();
   }
 
   function kindSwitch() {
@@ -627,10 +652,10 @@
     };
     search.oninput = () => { checkSearch = search.value; fill(); };
     fill();
-    $('main').replaceChildren(tabs(), kindSwitch(),
+    $('main').replaceChildren(tabs(), kindSwitch(), el('div', { id: 'checks' },
       checks.forms.length ? el('button', { className: 'primary', style: 'width:100%;margin-bottom:12px', onclick: pickForm }, 'ביקורת חדשה')
         : el('p', { className: 'empty' }, 'עדיין לא נוספו שאלונים.'),
-      ...(checks.inspections.length ? [search] : []), list);
+      ...(checks.inspections.length ? [search] : []), list));
   }
 
   function checkRow(c) {
@@ -646,8 +671,10 @@
   // Loads one inspection. The button is only disabled, because its text has several parts.
   async function showCheck(args, button) {
     button.disabled = true;
+    const asked = kind;
     try {
       const check = await checkApi('inspection', args);
+      if (kind !== asked) return; // switched to the other kind in the meantime
       if (check.id) openCheck(check); else fillCheck(check);
     } catch (e) {
       if (e.message.includes('LOGIN_REQUIRED')) return logout();
