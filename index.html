@@ -620,7 +620,7 @@
     old.style.cssText = 'position:absolute;top:' + fresh.offsetTop + 'px;left:' + fresh.offsetLeft + 'px;width:' + fresh.offsetWidth + 'px';
     $('main').append(old);
     const away = (kind === 'final' ? -1 : 1) * $('main').offsetWidth;
-    const timing = { duration: 280, easing: 'cubic-bezier(.32, .72, 0, 1)', fill: 'backwards' };
+    const timing = { duration: 336, easing: 'cubic-bezier(.32, .72, 0, 1)', fill: 'backwards' };
     fresh.animate([{ transform: 'translateX(' + away + 'px)' }, { transform: 'none' }], timing);
     old.animate([{ transform: 'none' }, { transform: 'translateX(' + -away + 'px)' }], timing).onfinish = () => old.remove();
   }
