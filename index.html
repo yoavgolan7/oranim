@@ -20,8 +20,8 @@
   theme.system.addEventListener('change', () => theme.apply(theme.get()));
 </script>
 <style>
-  :root { color-scheme: light; --ink: #1d2733; --muted: #5d6b7a; --line: #dde3e8; --bg: #f3f5f7; --card: #fff; --main: #17594a; --low: #a8330f; --low-bg: #fdebe4; --low-fill: #a8330f; }
-  :root[data-theme=dark] { color-scheme: dark; --ink: #e6ecf0; --muted: #a3b1bd; --line: #36444f; --bg: #11181d; --card: #1b252c; --low: #ffa384; --low-bg: #3b221a; }
+  :root { color-scheme: light; --ink: #1d2733; --muted: #5d6b7a; --line: #dde3e8; --bg: #f3f5f7; --card: #fff; --main: #17594a; --low: #a8330f; --low-bg: #fdebe4; --low-fill: #a8330f; --ok: #1b7a43; --ok-fill: #1b7a43; }
+  :root[data-theme=dark] { color-scheme: dark; --ink: #e6ecf0; --muted: #a3b1bd; --line: #36444f; --bg: #11181d; --card: #1b252c; --low: #ffa384; --low-bg: #3b221a; --ok: #7fd6a2; }
   * { box-sizing: border-box; }
   /* iPhones show this color when the page is pulled past its top or bottom edge.
      A background on body would override it, so the page color is on #page instead. */
@@ -56,6 +56,23 @@
   .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .filters input { grid-column: 1 / -1; }
   .filters button[aria-pressed=true] { background: var(--low-fill); border-color: var(--low-fill); color: #fff; }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+  .tabs button[aria-pressed=true] { background: var(--main); border-color: var(--main); color: #fff; font-weight: 600; }
+  .ok-text { color: var(--ok); }
+  /* One question of a receiving inspection, with its three answers. */
+  .choices { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-top: 8px; }
+  .choices button { padding: 8px 4px; font-size: 15px; }
+  .choices button:nth-child(1) { color: var(--ok); }
+  .choices button:nth-child(2) { color: var(--low); }
+  .choices [aria-pressed=true] { color: #fff !important; font-weight: 600; }
+  .choices button:nth-child(1)[aria-pressed=true] { background: var(--ok-fill); border-color: var(--ok-fill); }
+  .choices button:nth-child(2)[aria-pressed=true] { background: var(--low-fill); border-color: var(--low-fill); }
+  .choices button:nth-child(3)[aria-pressed=true] { background: #5d6b7a; border-color: #5d6b7a; }
+  li textarea { margin-top: 8px; }
+  li.hint { font-size: 14px; font-weight: 600; color: var(--muted); }
+  li.missing { box-shadow: inset -4px 0 var(--low); }
+  .answer, .count .answer { flex: none; font-size: 14px; font-weight: 600; }
+  .notes { white-space: pre-line; overflow-wrap: anywhere; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
   .actions > * { flex: 1 1 auto; }
   ul { list-style: none; margin: 12px 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
@@ -154,6 +171,8 @@
   };
   let token = store.get();
   let data = null;
+  let checks = null; // the receiving inspections, once their tab was opened
+  let view = 'stock';
   const filter = { text: '', category: '', low: false };
 
   // el('button', { onclick }, 'text', childNode...) - text is never parsed as HTML
@@ -287,7 +306,7 @@
   function useData(fresh, message) {
     data = fresh;
     hide();
-    renderList();
+    if (view === 'stock') renderList(); else renderChecks();
     if (fresh.warning || message) toast(fresh.warning || message);
   }
 
@@ -295,7 +314,8 @@
 
   function logout() {
     token = null;
-    data = null;
+    data = checks = null;
+    view = 'stock';
     store.set(null);
     hide();
     renderLogin();
@@ -336,6 +356,18 @@
     $('main').replaceChildren(form);
   }
 
+  // The two parts of the app: the stock and the receiving inspections.
+  function tabs() {
+    const tab = (name, label, run) => {
+      const button = el('button', { ariaPressed: String(view === name) }, label);
+      button.onclick = () => { if (view !== name) run(button); };
+      return button;
+    };
+    return el('nav', { className: 'tabs' },
+      tab('stock', 'מלאי', () => { view = 'stock'; renderList(); }),
+      tab('checks', 'ביקורת קבלה', button => act(button, async () => { const fresh = await api('inspections'); view = 'checks'; useChecks(fresh); })));
+  }
+
   // ---------- Item list ----------
 
   function renderList() {
@@ -368,6 +400,7 @@
     fill();
 
     $('main').replaceChildren(
+      tabs(),
       ...data.problems.map(p => el('div', { className: 'note' }, p)),
       el('div', { className: 'filters' }, search, category, low),
       list,
@@ -508,7 +541,9 @@
     open(item ? 'עריכת פריט' : 'פריט חדש', form);
   }
 
-  $('refresh').onclick = () => act($('refresh'), async () => useData(await api('list')));
+  $('refresh').onclick = () => act($('refresh'), async () => {
+    if (view === 'stock') useData(await api('list')); else useChecks(await api('inspections'));
+  });
 
   // One row of a menu-like list; "run" gets the label, so it can show progress there.
   function row(label, run, detail) {
@@ -536,6 +571,167 @@
     open('ניהול', el('ul', {},
       row('משתמשים', b => act(b, async () => openUsers(await api('users')))),
       row('אנשי קשר כלליים', openContact, 'לכל פריט שלא הוגדרו לו אנשי קשר משלו')));
+  }
+
+  // ---------- Receiving inspections ----------
+
+  const answerNames = { ok: '✓ תקין', bad: '✕ לא תקין', na: 'לא רלוונטי' };
+  let checkSearch = '';
+  const ltr = text => '\u2066' + text + '\u2069'; // keeps 007-A from showing as A-007 inside Hebrew text
+
+  function useChecks(fresh, message) {
+    checks = fresh;
+    hide();
+    renderChecks();
+    if (message) toast(message);
+  }
+
+  function renderChecks() {
+    const search = el('input', { type: 'search', placeholder: 'חיפוש לפי פריט, מספר סידורי או שם', value: checkSearch, ariaLabel: 'חיפוש' });
+    const list = el('div', {});
+    const part = (title, found) => found.length ? [el('h3', {}, title + ' (' + found.length + ')'), el('ul', {}, ...found.map(checkRow))] : [];
+    const fill = () => {
+      const text = checkSearch.trim().toLowerCase();
+      const found = checks.inspections.filter(c => [c.name, c.number, c.serial, c.author, c.finisher].some(v => v.toLowerCase().includes(text)));
+      list.replaceChildren(...part('פתוחות', found.filter(c => !c.finisher)), ...part('הסתיימו', found.filter(c => c.finisher)),
+        ...(found.length ? [] : [el('p', { className: 'empty' }, checks.inspections.length ? 'לא נמצאו ביקורות מתאימות.' : 'עדיין אין ביקורות קבלה.')]));
+    };
+    search.oninput = () => { checkSearch = search.value; fill(); };
+    fill();
+    $('main').replaceChildren(tabs(),
+      checks.forms.length ? el('button', { className: 'primary', style: 'width:100%;margin-bottom:12px', onclick: pickForm }, 'ביקורת חדשה')
+        : el('p', { className: 'empty' }, 'עדיין לא נוספו שאלונים.'),
+      ...(checks.inspections.length ? [search] : []), list);
+  }
+
+  function checkRow(c) {
+    const button = el('button', {},
+      el('span', {}, c.name, el('small', {}, 'מס׳ סידורי ' + ltr(c.serial)), el('small', {}, (c.finisher || c.editor) + ' · ' + c.time)),
+      el('span', { className: 'count' },
+        c.bad ? el('b', { className: 'answer low-text' }, '✕ ' + c.bad + ' לא תקין') : c.open ? '' : el('b', { className: 'answer ok-text' }, '✓ תקין'),
+        c.open ? el('small', {}, 'נותרו ' + c.open + ' שאלות') : ''));
+    button.onclick = () => showCheck({ id: c.id }, button);
+    return el('li', { className: 'item' }, button);
+  }
+
+  // Loads one inspection. The button is only disabled, because its text has several parts.
+  async function showCheck(args, button) {
+    button.disabled = true;
+    try {
+      const check = await api('inspection', args);
+      if (check.id) openCheck(check); else fillCheck(check);
+    } catch (e) {
+      if (e.message.includes('LOGIN_REQUIRED')) return logout();
+      toast(e.message);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function pickForm() {
+    open('איזה פריט הגיע?', el('ul', {}, ...[...checks.forms].sort((a, b) => a.name.localeCompare(b.name, 'he')).map(f => {
+      const button = el('button', { className: 'go' }, el('span', {}, f.name, el('small', {}, 'מק"ט ' + f.number + ' · ' + f.category)));
+      button.onclick = () => showCheck({ number: f.number }, button);
+      return el('li', { className: 'item' }, button);
+    })));
+  }
+
+  // The list items of one question: its remark, if it has one, and the question itself.
+  const withHint = (q, node) => q.hint ? [el('li', { className: 'hint' }, q.hint), node] : [node];
+
+  // [[section, [{ index, question, hint, answer, note }]]], in the order of the questionnaire
+  function sectionsOf(check) {
+    const sections = new Map();
+    check.answers.forEach((a, index) => sections.set(a.section, (sections.get(a.section) || []).concat(Object.assign({ index }, a))));
+    return [...sections];
+  }
+
+  // A saved inspection as everyone sees it, with the notes of each section together.
+  function openCheck(check) {
+    const missing = check.answers.filter(a => !a.answer).length;
+    const run = (label, action, args, message, props) => {
+      const button = el('button', props, label);
+      button.onclick = () => act(button, async () => useChecks(await api(action, Object.assign({ id: check.id }, args)), message));
+      return button;
+    };
+    const remove = el('button', { className: 'danger' }, 'מחיקת הביקורת');
+    remove.onclick = () => {
+      if (confirm('למחוק לצמיתות את הביקורת של "' + check.name + '", מספר סידורי ' + ltr(check.serial) + '?')) {
+        act(remove, async () => useChecks(await api('deleteInspection', { id: check.id }), 'הביקורת נמחקה.'));
+      }
+    };
+    open(check.name,
+      el('small', {}, 'מק"ט ' + check.number + ' · מס׳ סידורי ' + ltr(check.serial)),
+      el('small', {}, 'נפתחה: ' + check.author + ' · ' + check.started),
+      check.finisher ? el('small', {}, 'הסתיימה: ' + check.finisher + ' · ' + check.finished)
+        : el('small', {}, 'עדכון אחרון: ' + check.editor + ' · ' + check.edited),
+      check.finisher ? null : el('p', { className: 'note' }, 'הביקורת עדיין פתוחה' + (missing ? '. שאלות בלי תשובה: ' + missing + '.' : '.')),
+      ...sectionsOf(check).flatMap(([section, questions]) => {
+        const notes = questions.filter(q => q.note).map(q => '• ' + q.question + ': ' + q.note);
+        return [
+          section ? el('h3', {}, section) : null,
+          el('ul', {}, ...questions.flatMap(q => withHint(q, el('li', { className: 'split' }, el('span', {}, q.question),
+            el('span', { className: 'answer' + (q.answer === 'ok' ? ' ok-text' : q.answer === 'bad' ? ' low-text' : '') }, answerNames[q.answer] || '—'))))),
+          notes.length ? el('div', { className: 'note notes' }, el('b', {}, 'הערות לסעיפים לא תקינים'), '\n' + notes.join('\n')) : null,
+        ];
+      }),
+      el('div', { className: 'actions' },
+        check.finisher ? '' : el('button', { className: missing ? 'primary' : '', onclick: () => fillCheck(check) }, missing ? 'המשך מילוי' : 'עריכה'),
+        check.finisher || missing ? '' : run('סימון כגמורה', 'saveInspection', { serial: check.serial, changes: [], finish: true }, 'הביקורת הסתיימה.', { className: 'primary' }),
+        check.canReopen ? run('ביטול הסיום', 'reopenInspection', {}, 'הביקורת פתוחה שוב לעריכה.') : '',
+        isAdmin() ? remove : ''));
+  }
+
+  function fillCheck(check) {
+    const serial = el('input', { value: check.serial, required: true, autocomplete: 'off', dir: 'ltr' });
+    const lines = [];
+    const progress = el('small', {});
+    const count = () => { progress.textContent = 'נענו ' + lines.filter(l => l.answer).length + ' מתוך ' + lines.length + ' שאלות'; };
+
+    function line(q) {
+      const note = el('textarea', { value: q.note, rows: 2, maxLength: 500, placeholder: 'מה לא תקין?', ariaLabel: 'הערה: ' + q.question });
+      const state = { index: q.index, question: q.question, before: q, answer: q.answer, note };
+      const buttons = Object.entries(answerNames).map(([answer, label]) => el('button', { type: 'button', onclick: () => {
+        state.answer = state.answer === answer ? '' : answer; // a second tap clears it
+        dirty = true;
+        draw();
+        count();
+        if (state.answer === 'bad') note.focus();
+      } }, label));
+      const draw = () => {
+        buttons.forEach((b, i) => { b.ariaPressed = String(Object.keys(answerNames)[i] === state.answer); });
+        note.hidden = state.answer !== 'bad';
+        if (state.answer) state.node.classList.remove('missing');
+      };
+      state.node = el('li', {}, q.question, el('div', { className: 'choices', role: 'group', ariaLabel: q.question }, ...buttons), note);
+      draw();
+      lines.push(state);
+      return state.node;
+    }
+
+    const send = (button, finish) => {
+      if (!serial.reportValidity()) return;
+      const missing = lines.filter(l => !l.answer);
+      if (finish && missing.length) {
+        missing.forEach(l => l.node.classList.add('missing'));
+        missing[0].node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        return toast('כדי לסיים צריך לענות על כל השאלות. נשארו ' + missing.length + '.');
+      }
+      const changes = lines.map(l => ({ index: l.index, question: l.question, answer: l.answer, note: l.answer === 'bad' ? l.note.value.trim() : '' }))
+        .filter((c, i) => c.answer !== lines[i].before.answer || c.note !== lines[i].before.note);
+      act(button, async () => useChecks(await api('saveInspection', { id: check.id, number: check.number, serial: serial.value, changes, finish }),
+        finish ? 'הביקורת הסתיימה.' : 'נשמר. כל אחד יכול להמשיך ולסיים.'));
+    };
+    const save = el('button', {}, 'שמירה בלי לסיים');
+    save.onclick = () => send(save, false);
+    const done = el('button', { className: 'primary' }, 'סיום הביקורת');
+    done.onclick = () => send(done, true);
+
+    const content = sectionsOf(check).flatMap(([section, questions]) => [section ? el('h3', {}, section) : null, el('ul', {}, ...questions.flatMap(q => withHint(q, line(q))))]);
+    count();
+    open('ביקורת קבלה: ' + check.name, el('small', {}, 'מק"ט ' + check.number), el('label', {}, 'מספר סידורי', serial), ...content, progress,
+      el('div', { className: 'actions' }, done, save),
+      el('small', { style: 'margin-top:8px' }, 'אחרי הסיום הביקורת ננעלת. ביקורת שנשמרה בלי לסיים נשארת פתוחה לכל החברים.'));
   }
 
   // ---------- Locations ----------
