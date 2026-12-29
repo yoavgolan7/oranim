@@ -58,8 +58,11 @@
   .filters button[aria-pressed=true] { background: var(--low-fill); border-color: var(--low-fill); color: #fff; }
   .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
   .tabs button[aria-pressed=true] { background: var(--main); border-color: var(--main); color: #fff; font-weight: 600; }
+  .kinds { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+  .kinds button { background: none; border: 0; border-bottom: 3px solid transparent; border-radius: 0; color: var(--muted); }
+  .kinds button[aria-pressed=true] { border-bottom-color: var(--main); color: var(--ink); font-weight: 600; }
   .ok-text { color: var(--ok); }
-  /* One question of a receiving inspection, with its three answers. */
+  /* One question of an inspection, with its three answers. */
   .choices { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-top: 8px; }
   .choices button { padding: 8px 4px; font-size: 15px; }
   .choices button:nth-child(1) { color: var(--ok); }
@@ -171,7 +174,8 @@
   };
   let token = store.get();
   let data = null;
-  let checks = null; // the receiving inspections, once their tab was opened
+  let checks = null; // the inspections of the kind on screen, once their tab was opened
+  let kind = 'receiving';
   let view = 'stock';
   const filter = { text: '', category: '', low: false };
 
@@ -316,6 +320,7 @@
     token = null;
     data = checks = null;
     view = 'stock';
+    kind = 'receiving';
     store.set(null);
     hide();
     renderLogin();
@@ -356,7 +361,7 @@
     $('main').replaceChildren(form);
   }
 
-  // The two parts of the app: the stock and the receiving inspections.
+  // The two parts of the app: the stock and the inspections.
   function tabs() {
     const tab = (name, label, run) => {
       const button = el('button', { ariaPressed: String(view === name) }, label);
@@ -365,7 +370,7 @@
     };
     return el('nav', { className: 'tabs' },
       tab('stock', 'מלאי', () => { view = 'stock'; renderList(); }),
-      tab('checks', 'ביקורת קבלה', button => act(button, async () => { const fresh = await api('inspections'); view = 'checks'; useChecks(fresh); })));
+      tab('checks', 'ביקורות', button => loadChecks(button, kind)));
   }
 
   // ---------- Item list ----------
@@ -542,7 +547,7 @@
   }
 
   $('refresh').onclick = () => act($('refresh'), async () => {
-    if (view === 'stock') useData(await api('list')); else useChecks(await api('inspections'));
+    if (view === 'stock') useData(await api('list')); else useChecks(await checkApi('inspections'));
   });
 
   // One row of a menu-like list; "run" gets the label, so it can show progress there.
@@ -573,11 +578,35 @@
       row('אנשי קשר כלליים', openContact, 'לכל פריט שלא הוגדרו לו אנשי קשר משלו')));
   }
 
-  // ---------- Receiving inspections ----------
+  // ---------- Inspections ----------
+  // Two kinds that work the same way: when a unit arrives, and when it is ready to go back.
+
+  const kinds = {
+    receiving: { title: 'ביקורת קבלה', none: 'עדיין אין ביקורות קבלה.', pick: 'איזה פריט הגיע?' },
+    final: { title: 'ביקורת סופית', none: 'עדיין אין ביקורות סופיות.', pick: 'איזה פריט מוכן להחזרה?' },
+  };
+  const checkApi = (action, args) => api(action, Object.assign({ kind }, args));
 
   const answerNames = { ok: '✓ תקין', bad: '✕ לא תקין', na: 'לא רלוונטי' };
   let checkSearch = '';
   const ltr = text => '\u2066' + text + '\u2069'; // keeps 007-A from showing as A-007 inside Hebrew text
+
+  function loadChecks(button, wanted) {
+    act(button, async () => {
+      const fresh = await api('inspections', { kind: wanted });
+      view = 'checks';
+      kind = wanted;
+      useChecks(fresh);
+    });
+  }
+
+  function kindSwitch() {
+    return el('nav', { className: 'kinds' }, ...Object.keys(kinds).map(name => {
+      const button = el('button', { ariaPressed: String(kind === name) }, kinds[name].title);
+      button.onclick = () => { if (kind !== name) loadChecks(button, name); };
+      return button;
+    }));
+  }
 
   function useChecks(fresh, message) {
     checks = fresh;
@@ -594,11 +623,11 @@
       const text = checkSearch.trim().toLowerCase();
       const found = checks.inspections.filter(c => [c.name, c.number, c.serial, c.author, c.finisher].some(v => v.toLowerCase().includes(text)));
       list.replaceChildren(...part('פתוחות', found.filter(c => !c.finisher)), ...part('הסתיימו', found.filter(c => c.finisher)),
-        ...(found.length ? [] : [el('p', { className: 'empty' }, checks.inspections.length ? 'לא נמצאו ביקורות מתאימות.' : 'עדיין אין ביקורות קבלה.')]));
+        ...(found.length ? [] : [el('p', { className: 'empty' }, checks.inspections.length ? 'לא נמצאו ביקורות מתאימות.' : kinds[kind].none)]));
     };
     search.oninput = () => { checkSearch = search.value; fill(); };
     fill();
-    $('main').replaceChildren(tabs(),
+    $('main').replaceChildren(tabs(), kindSwitch(),
       checks.forms.length ? el('button', { className: 'primary', style: 'width:100%;margin-bottom:12px', onclick: pickForm }, 'ביקורת חדשה')
         : el('p', { className: 'empty' }, 'עדיין לא נוספו שאלונים.'),
       ...(checks.inspections.length ? [search] : []), list);
@@ -618,7 +647,7 @@
   async function showCheck(args, button) {
     button.disabled = true;
     try {
-      const check = await api('inspection', args);
+      const check = await checkApi('inspection', args);
       if (check.id) openCheck(check); else fillCheck(check);
     } catch (e) {
       if (e.message.includes('LOGIN_REQUIRED')) return logout();
@@ -629,7 +658,7 @@
   }
 
   function pickForm() {
-    open('איזה פריט הגיע?', el('ul', {}, ...[...checks.forms].sort((a, b) => a.name.localeCompare(b.name, 'he')).map(f => {
+    open(kinds[kind].pick, el('ul', {}, ...[...checks.forms].sort((a, b) => a.name.localeCompare(b.name, 'he')).map(f => {
       const button = el('button', { className: 'go' }, el('span', {}, f.name, el('small', {}, 'מק"ט ' + f.number + ' · ' + f.category)));
       button.onclick = () => showCheck({ number: f.number }, button);
       return el('li', { className: 'item' }, button);
@@ -651,17 +680,17 @@
     const missing = check.answers.filter(a => !a.answer).length;
     const run = (label, action, args, message, props) => {
       const button = el('button', props, label);
-      button.onclick = () => act(button, async () => useChecks(await api(action, Object.assign({ id: check.id }, args)), message));
+      button.onclick = () => act(button, async () => useChecks(await checkApi(action, Object.assign({ id: check.id }, args)), message));
       return button;
     };
     const remove = el('button', { className: 'danger' }, 'מחיקת הביקורת');
     remove.onclick = () => {
       if (confirm('למחוק לצמיתות את הביקורת של "' + check.name + '", מספר סידורי ' + ltr(check.serial) + '?')) {
-        act(remove, async () => useChecks(await api('deleteInspection', { id: check.id }), 'הביקורת נמחקה.'));
+        act(remove, async () => useChecks(await checkApi('deleteInspection', { id: check.id }), 'הביקורת נמחקה.'));
       }
     };
     open(check.name,
-      el('small', {}, 'מק"ט ' + check.number + ' · מס׳ סידורי ' + ltr(check.serial)),
+      el('small', {}, kinds[kind].title + ' · מק"ט ' + check.number + ' · מס׳ סידורי ' + ltr(check.serial)),
       el('small', {}, 'נפתחה: ' + check.author + ' · ' + check.started),
       check.finisher ? el('small', {}, 'הסתיימה: ' + check.finisher + ' · ' + check.finished)
         : el('small', {}, 'עדכון אחרון: ' + check.editor + ' · ' + check.edited),
@@ -690,9 +719,11 @@
 
     function line(q) {
       const note = el('textarea', { value: q.note, rows: 2, maxLength: 500, placeholder: 'מה לא תקין?', ariaLabel: 'הערה: ' + q.question });
-      const state = { index: q.index, question: q.question, before: q, answer: q.answer, note };
+      const copied = el('small', {}, 'הועתק מביקורת הקבלה. אפשר לשנות.');
+      const state = { index: q.index, question: q.question, before: q, answer: q.answer, note, copied: false };
       const buttons = Object.entries(answerNames).map(([answer, label]) => el('button', { type: 'button', onclick: () => {
         state.answer = state.answer === answer ? '' : answer; // a second tap clears it
+        state.copied = false;
         dirty = true;
         draw();
         count();
@@ -701,26 +732,52 @@
       const draw = () => {
         buttons.forEach((b, i) => { b.ariaPressed = String(Object.keys(answerNames)[i] === state.answer); });
         note.hidden = state.answer !== 'bad';
+        copied.hidden = !state.copied;
         if (state.answer) state.node.classList.remove('missing');
       };
-      state.node = el('li', {}, q.question, el('div', { className: 'choices', role: 'group', ariaLabel: q.question }, ...buttons), note);
+      state.fill = (answer, text, isCopy) => {
+        Object.assign(state, { answer, copied: isCopy });
+        note.value = text;
+        draw();
+      };
+      note.oninput = () => { state.copied = false; copied.hidden = true; };
+      state.node = el('li', {}, q.question, copied, el('div', { className: 'choices', role: 'group', ariaLabel: q.question }, ...buttons), note);
       draw();
       lines.push(state);
       return state.node;
     }
 
+    // A final inspection starts with some answers from the receiving inspection of the same serial number.
+    // Only empty questions are filled in, and a corrected serial number replaces what was copied for the old one.
+    let copying = Promise.resolve();
+    if (kind === 'final') serial.onchange = () => {
+      const wanted = serial.value;
+      copying = checkApi('receivedAnswers', { id: check.id, number: check.number, serial: wanted }).then(found => {
+        if (serial.value !== wanted) return;
+        lines.filter(l => l.copied).forEach(l => l.fill('', '', false));
+        found.forEach(a => {
+          const target = lines.find(l => l.index === a.index);
+          if (!target.answer) target.fill(a.answer, a.note, true);
+        });
+        count();
+      }).catch(e => { if (e.message.includes('LOGIN_REQUIRED')) logout(); else toast(e.message); });
+    };
+
     const send = (button, finish) => {
       if (!serial.reportValidity()) return;
-      const missing = lines.filter(l => !l.answer);
-      if (finish && missing.length) {
-        missing.forEach(l => l.node.classList.add('missing'));
-        missing[0].node.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        return toast('כדי לסיים צריך לענות על כל השאלות. נשארו ' + missing.length + '.');
-      }
-      const changes = lines.map(l => ({ index: l.index, question: l.question, answer: l.answer, note: l.answer === 'bad' ? l.note.value.trim() : '' }))
-        .filter((c, i) => c.answer !== lines[i].before.answer || c.note !== lines[i].before.note);
-      act(button, async () => useChecks(await api('saveInspection', { id: check.id, number: check.number, serial: serial.value, changes, finish }),
-        finish ? 'הביקורת הסתיימה.' : 'נשמר. כל אחד יכול להמשיך ולסיים.'));
+      act(button, async () => {
+        await copying;
+        const missing = lines.filter(l => !l.answer);
+        if (finish && missing.length) {
+          missing.forEach(l => l.node.classList.add('missing'));
+          missing[0].node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          return toast('כדי לסיים צריך לענות על כל השאלות. נשארו ' + missing.length + '.');
+        }
+        const changes = lines.map(l => ({ index: l.index, question: l.question, answer: l.answer, note: l.answer === 'bad' ? l.note.value.trim() : '' }))
+          .filter((c, i) => c.answer !== lines[i].before.answer || c.note !== lines[i].before.note);
+        useChecks(await checkApi('saveInspection', { id: check.id, number: check.number, serial: serial.value, changes, finish }),
+          finish ? 'הביקורת הסתיימה.' : 'נשמר. כל אחד יכול להמשיך ולסיים.');
+      });
     };
     const save = el('button', {}, 'שמירה בלי לסיים');
     save.onclick = () => send(save, false);
@@ -729,7 +786,7 @@
 
     const content = sectionsOf(check).flatMap(([section, questions]) => [section ? el('h3', {}, section) : null, el('ul', {}, ...questions.flatMap(q => withHint(q, line(q))))]);
     count();
-    open('ביקורת קבלה: ' + check.name, el('small', {}, 'מק"ט ' + check.number), el('label', {}, 'מספר סידורי', serial), ...content, progress,
+    open(kinds[kind].title + ': ' + check.name, el('small', {}, 'מק"ט ' + check.number), el('label', {}, 'מספר סידורי', serial), ...content, progress,
       el('div', { className: 'actions' }, done, save),
       el('small', { style: 'margin-top:8px' }, 'אחרי הסיום הביקורת ננעלת. ביקורת שנשמרה בלי לסיים נשארת פתוחה לכל החברים.'));
   }
