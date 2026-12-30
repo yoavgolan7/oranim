@@ -56,7 +56,8 @@
   .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .filters input { grid-column: 1 / -1; }
   .filters button[aria-pressed=true] { background: var(--low-fill); border-color: var(--low-fill); color: #fff; }
-  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+  .tabs button { padding: 8px 4px; }
   .tabs button[aria-pressed=true] { background: var(--main); border-color: var(--main); color: #fff; font-weight: 600; }
   .kinds { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
   main { position: relative; overflow-x: clip; } /* hides the lists while they slide past the edge */
@@ -177,7 +178,10 @@
   let data = null;
   let checks = null; // the inspections of the kind on screen, once their tab was opened
   let kind = 'receiving';
+  let chores = null; // { people, chores }, once their tab was opened
   let view = 'stock';
+  let wantChores = location.hash === '#chores'; // a notification was tapped
+  if (wantChores) history.replaceState(null, '', location.pathname + location.search);
   const filter = { text: '', category: '', low: false };
 
   // el('button', { onclick }, 'text', childNode...) - text is never parsed as HTML
@@ -311,15 +315,34 @@
   function useData(fresh, message) {
     data = fresh;
     hide();
-    if (view === 'stock') renderList(); else renderChecks();
+    if (view === 'stock') renderList(); else if (view === 'checks') renderChecks(); else renderChores();
     if (fresh.warning || message) toast(fresh.warning || message);
   }
 
   // ---------- Login ----------
 
+  // After signing in, or when the app opens and the sign-in is still valid.
+  async function enter(fresh) {
+    keepNotices().catch(() => {}); // tried again the next time the app opens
+    if (!wantChores) return useData(fresh);
+    const found = await api('chores');
+    data = fresh;
+    view = 'chores';
+    wantChores = false;
+    useChores(found);
+  }
+
+  // Someone who leaves on purpose stops getting notifications on this phone. After an automatic sign-out they continue.
+  async function leave() {
+    await stopNotices();
+    wantChores = false;
+    logout();
+  }
+
   function logout() {
     token = null;
-    data = checks = null;
+    if (notices.saved !== 'off') notices.saved = null; // the next sign-in connects the phone to whoever that is
+    data = checks = chores = null;
     view = 'stock';
     kind = 'receiving';
     store.set(null);
@@ -356,13 +379,13 @@
       act(submit, async () => {
         token = await server('login', name.value, pin.value, credential);
         store.set(token);
-        useData(await api('list'));
+        await enter(await api('list'));
       });
     };
     $('main').replaceChildren(form);
   }
 
-  // The two parts of the app: the stock and the inspections.
+  // The parts of the app. The number of chores waiting for this user is part of that button's text.
   function tabs() {
     const tab = (name, label, run) => {
       const button = el('button', { ariaPressed: String(view === name) }, label);
@@ -371,7 +394,8 @@
     };
     return el('nav', { className: 'tabs' },
       tab('stock', 'מלאי', () => { view = 'stock'; renderList(); }),
-      tab('checks', 'ביקורות', button => loadChecks(button, kind)));
+      tab('checks', 'ביקורות', button => loadChecks(button, kind)),
+      tab('chores', 'משימות' + (data.waiting ? ' (' + data.waiting + ')' : ''), loadChores));
   }
 
   // ---------- Item list ----------
@@ -548,10 +572,10 @@
   }
 
   $('refresh').onclick = () => act($('refresh'), async () => {
-    if (view === 'stock') return useData(await api('list'));
-    const asked = kind;
-    const fresh = await checkApi('inspections');
-    if (kind === asked) useChecks(fresh);
+    const asked = view + kind;
+    const [fresh, use] = view === 'stock' ? [await api('list'), useData]
+      : view === 'checks' ? [await checkApi('inspections'), useChecks] : [await api('chores'), useChores];
+    if (view + kind === asked) use(fresh); // otherwise another part was opened in the meantime
   });
 
   // One row of a menu-like list; "run" gets the label, so it can show progress there.
@@ -570,10 +594,11 @@
       el('ul', {},
         row('מיקומים', openLocations),
         isAdmin() ? row('ייצוא ושיתוף', openExport) : '',
+        row('התראות', openNotices, notices.on() ? 'פועלות בטלפון הזה' : 'כבויות בטלפון הזה'),
         row('היסטוריה', b => act(b, async () => openHistory(await api('history')))),
         isAdmin() ? row('ניהול', openAdmin, 'משתמשים, אנשי קשר') : ''),
       el('label', {}, 'תצוגה', look),
-      el('div', { className: 'actions' }, el('button', { onclick: logout }, 'יציאה מהחשבון')));
+      el('div', { className: 'actions' }, el('button', { onclick: event => act(event.target, leave) }, 'יציאה מהחשבון')));
   };
 
   function openAdmin() {
@@ -994,6 +1019,174 @@
     ], () => api('saveItemContact', Object.assign({ number: item.number, message: message.value }, f.read()))));
   }
 
+  // ---------- Chores ----------
+
+  function loadChores(button) {
+    act(button, async () => {
+      $('main').inert = true;
+      try {
+        const fresh = await api('chores');
+        view = 'chores';
+        wantChores = false;
+        useChores(fresh);
+      } finally {
+        $('main').inert = false;
+      }
+    });
+  }
+
+  function useChores(fresh, message) {
+    chores = fresh;
+    data.waiting = fresh.waiting;
+    hide();
+    renderChores();
+    if (message) toast(message);
+  }
+
+  function renderChores() {
+    const part = (title, found) => found.length ? [el('h3', {}, title + ' (' + found.length + ')'), el('ul', {}, ...found.map(choreRow))] : [];
+    const all = chores.chores;
+    const open = all.filter(c => c.approver && !c.finisher);
+    $('main').replaceChildren(tabs(),
+      el('button', { className: 'primary', style: 'width:100%', onclick: () => editChore(null) }, isAdmin() ? 'משימה חדשה' : 'הצעת משימה'),
+      notices.can && Notification.permission === 'default' ? el('button', { style: 'width:100%;margin-top:8px', onclick: event => startNotices(event.target, renderChores) }, 'הפעלת התראות על משימות') : '',
+      ...part('ממתינות לאישור', all.filter(c => !c.approver)),
+      ...part('המשימות שלי', open.filter(c => c.assignee === data.me.name)),
+      ...part('משימות של אחרים', open.filter(c => c.assignee !== data.me.name)),
+      ...part('הסתיימו', all.filter(c => c.finisher)),
+      ...(all.length ? [] : [el('p', { className: 'empty' }, 'עדיין אין משימות.')]));
+  }
+
+  function choreRow(c) {
+    return el('li', { className: 'item' }, el('button', { className: 'go', onclick: () => c.approver ? openChore(c) : editChore(c) },
+      el('span', {}, c.title, el('small', {}, c.finisher ? c.finisher + ' · ' + c.finished
+        : 'אחראי/ת: ' + c.assignee + ' · ' + (c.approver ? c.approved : 'הצעה של ' + c.author)))));
+  }
+
+  function choreAction(label, action, chore, message, props, question) {
+    const button = el('button', Object.assign({ type: 'button' }, props), label);
+    button.onclick = () => {
+      if (!question || confirm(question)) act(button, async () => useChores(await api(action, { id: chore.id }), message));
+    };
+    return button;
+  }
+
+  function openChore(c) {
+    open(c.title,
+      el('small', {}, 'אחראי/ת: ' + c.assignee),
+      el('small', {}, (c.author === c.approver ? 'נפתחה: ' + c.author : 'הצעה של ' + c.author + ', באישור ' + c.approver) + ' · ' + c.approved),
+      c.finisher ? el('small', {}, 'הסתיימה: ' + c.finisher + ' · ' + c.finished) : null,
+      c.details ? el('p', { className: 'preview' }, c.details) : null,
+      el('div', { className: 'actions' },
+        !c.finisher && c.canDo ? choreAction('סימון כגמורה', 'finishChore', c, 'המשימה הסתיימה.', { className: 'primary' }) : '',
+        c.finisher && c.canDo ? choreAction('ביטול הסיום', 'reopenChore', c, 'המשימה פתוחה שוב.') : '',
+        !c.finisher && isAdmin() ? el('button', { onclick: () => editChore(c) }, 'עריכה') : '',
+        isAdmin() ? choreAction('מחיקת המשימה', 'deleteChore', c, 'המשימה נמחקה.', { className: 'danger' }, 'למחוק לצמיתות את "' + c.title + '"?') : ''));
+  }
+
+  // A new chore, an open one, or a suggestion that waits for approval. For an admin, saving a suggestion approves it.
+  function editChore(c) {
+    const suggestion = c && !c.approver;
+    const title = el('input', { value: c ? c.title : '', required: true, maxLength: 100, autocomplete: 'off' });
+    const details = el('textarea', { value: c ? c.details : '', rows: 4, maxLength: 1000 });
+    const assignee = el('select', { required: true }, el('option', { value: '' }, 'בחירה'), ...distinct(chores.people).map(name => el('option', { value: name }, name)));
+    assignee.value = c ? c.assignee : '';
+    if (assignee.selectedIndex < 0) assignee.value = ''; // that user was removed
+    const save = el('button', { className: 'primary' }, suggestion && isAdmin() ? 'אישור ופתיחה' : c ? 'שמירה' : isAdmin() ? 'פתיחת המשימה' : 'שליחה לאישור');
+    const form = el('form', {},
+      suggestion ? el('p', { className: 'note' }, isAdmin() ? 'הצעה של ' + c.author + ' · ' + c.created + '. אפשר לשנות אותה לפני האישור.' : 'ההצעה ממתינה לאישור של מנהל/ת.') : '',
+      el('label', {}, 'משימה', title), el('label', {}, 'פרטים (לא חובה)', details), el('label', {}, 'אחראי/ת', assignee),
+      el('div', { className: 'actions' }, save, !suggestion ? ''
+        : isAdmin() ? choreAction('דחייה', 'deleteChore', c, 'ההצעה נדחתה.', { className: 'danger' }, 'לדחות ולמחוק את ההצעה "' + c.title + '"?')
+        : choreAction('ביטול ההצעה', 'deleteChore', c, 'ההצעה בוטלה.', { className: 'danger' }, 'לבטל את ההצעה "' + c.title + '"?')));
+    form.onsubmit = event => {
+      event.preventDefault();
+      act(save, async () => useChores(await api('saveChore', { id: c && c.id, title: title.value, details: details.value, assignee: assignee.value }),
+        suggestion && isAdmin() ? 'המשימה אושרה ונפתחה.' : c ? 'נשמר.' : isAdmin() ? 'המשימה נפתחה.' : 'ההצעה נשלחה לאישור.'));
+    };
+    open(suggestion ? 'הצעת משימה' : c ? 'עריכת משימה' : isAdmin() ? 'משימה חדשה' : 'הצעת משימה', form);
+  }
+
+  // ---------- Notifications ----------
+  // The phone's own service gives it an address, which the server keeps with the name of whoever is signed in. sw.js shows the notifications.
+
+  const notices = {
+    can: 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window,
+    // The address the server has for this phone, or 'off' when they were turned off here on purpose.
+    get saved() { try { return localStorage.getItem('notices'); } catch (e) { return null; } },
+    set saved(v) { try { v ? localStorage.setItem('notices', v) : localStorage.removeItem('notices'); } catch (e) {} },
+    on() { return this.can && Notification.permission === 'granted' && Boolean(this.saved) && this.saved !== 'off'; },
+  };
+
+  async function phoneAddress() {
+    const worker = await navigator.serviceWorker.getRegistration();
+    return worker ? worker.pushManager.getSubscription() : null;
+  }
+
+  async function joinNotices(confirm) {
+    await navigator.serviceWorker.register('sw.js?api=' + encodeURIComponent(API_URL));
+    const { pushManager } = await navigator.serviceWorker.ready;
+    const phone = await pushManager.getSubscription() ||
+      await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: await api('noticeKey') });
+    await api('saveDevice', { endpoint: phone.endpoint, confirm });
+    notices.saved = phone.endpoint;
+  }
+
+  // Phones may change the address, and another person may have signed in.
+  async function keepNotices() {
+    if (!notices.can || Notification.permission !== 'granted' || notices.saved === 'off') return;
+    const phone = await phoneAddress();
+    if (!phone || phone.endpoint !== notices.saved) await joinNotices(false);
+  }
+
+  // Never fails: without a connection to the server, the phone itself stops listening.
+  async function stopNotices() {
+    if (!notices.can) return;
+    const phone = await phoneAddress().catch(() => null);
+    if (phone) await server('forgetDevice', phone.endpoint).catch(() => phone.unsubscribe()).catch(() => {});
+  }
+
+  function startNotices(button, done) {
+    act(button, async () => {
+      // Asked first, because iPhones only allow the question right after a tap.
+      const answer = await Notification.requestPermission();
+      if (answer === 'granted') {
+        try {
+          await joinNotices(true);
+        } catch (e) {
+          if (e.message.includes('LOGIN_REQUIRED')) throw e;
+          console.error(e);
+          throw new Error('הפעלת ההתראות נכשלה. כדאי לנסות שוב.' + (e.name === 'Error' ? '' : ' (' + e.name + ')'));
+        }
+        toast('ההתראות הופעלו. התראה ראשונה בדרך.');
+      }
+      done();
+    });
+  }
+
+  function openNotices() {
+    const say = text => el('p', {}, text);
+    const button = el('button', { className: 'primary' }, notices.on() ? 'כיבוי בטלפון הזה' : 'הפעלה בטלפון הזה');
+    button.onclick = () => notices.on()
+      ? act(button, async () => { await stopNotices(); notices.saved = 'off'; openNotices(); })
+      : startNotices(button, openNotices);
+    open('התראות', ...(!notices.can
+      ? [say(isApple && !installed ? 'באייפון ההתראות פועלות רק באפליקציה שבמסך הבית. להתקנה: פתיחת הקישור ב־Safari, כפתור השיתוף ואז "הוספה למסך הבית".'
+        : isApple ? 'צריך iOS 16.4 ומעלה. אפשר לעדכן בהגדרות האייפון.' : 'הדפדפן הזה לא תומך בהתראות. באנדרואיד מומלץ להשתמש ב־Chrome.')]
+      : Notification.permission === 'denied'
+        ? [say('ההתראות חסומות בטלפון הזה. אפשר לאשר אותן בהגדרות הטלפון, תחת ההתראות של Oranim, ואז לפתוח את האפליקציה מחדש.')]
+        : [say(isAdmin() ? 'התראה תגיע כשמקבלים משימה וכשהצעת משימה מחכה לאישור.' : 'התראה תגיע כשמקבלים משימה.'),
+          say('ההתראה כללית ולא מציגה פרטים. היא תגיע גם אחרי יציאה אוטומטית מהחשבון, ותיפסק אחרי "יציאה מהחשבון".'),
+          el('div', { className: 'actions' }, button)]));
+  }
+
+  if (notices.can) navigator.serviceWorker.addEventListener('message', () => {
+    wantChores = true;
+    if (!data || (dialog.open && dirty)) return; // signing in leads there; unsaved typing stays on screen
+    hide();
+    loadChores(document.querySelector('.tabs button:last-child') || $('refresh'));
+  });
+
   // ---------- Install ----------
 
   const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -1014,7 +1207,7 @@
   else {
     // The page starts with the loading animation in place. Let the first interception finish, even if the data is quicker.
     const intercepted = new Promise(done => setTimeout(done, 1400));
-    Promise.all([api('list'), intercepted]).then(([fresh]) => useData(fresh)).catch(e => {
+    Promise.all([api('list'), intercepted]).then(([fresh]) => enter(fresh)).catch(e => {
       if (e.message.includes('LOGIN_REQUIRED')) return logout();
       $('main').replaceChildren(el('p', { className: 'empty' }, 'הטעינה נכשלה. כדאי לבדוק את החיבור ולרענן את הדף.'));
     });
