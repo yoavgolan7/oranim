@@ -196,6 +196,7 @@
   let known = {}; // the last loaded inspections of each kind
   let kind = 'receiving';
   let chores = null; // { people, chores }, once their tab was opened
+  let upkeeps = null; // { today, people, every, upkeeps }, once their page was opened
   let picked = null; // the ids of the chores that are ticked, while several are being chosen
   let view = 'stock';
   let wantChores = location.hash === '#chores'; // a notification was tapped
@@ -257,7 +258,7 @@
   let opened = 0; // changes whenever a window is opened or closed by hand
   const askedIn = new WeakMap(); // which window was open when a result was asked for
   const sameWindow = fresh => !askedIn.has(fresh) || askedIn.get(fresh) === opened;
-  const looks = ['list', 'history', 'inspections', 'inspection', 'receivedAnswers', 'chores', 'users', 'noticeKey', 'saveDevice'];
+  const looks = ['list', 'history', 'inspections', 'inspection', 'receivedAnswers', 'chores', 'upkeeps', 'users', 'noticeKey', 'saveDevice'];
   async function api(action, args) {
     const from = opened;
     const result = looks.includes(action) ? await server('api', token, action, args) : await save(action, args);
@@ -341,6 +342,7 @@
     if (result.items) useData(result);
     else if (result.inspections) useChecks(Object.assign(result, { kind: change.args.kind }));
     else if (result.chores) useChores(result);
+    else if (result.upkeeps) useUpkeeps(result);
   }
 
   async function settleNow() {
@@ -486,7 +488,7 @@
   }, { passive: true });
 
   function draw() {
-    if (view === 'stock') renderList(); else if (view === 'checks') renderChecks(); else renderChores();
+    if (view === 'stock') renderList(); else if (view === 'checks') renderChecks(); else if (view === 'upkeeps') renderUpkeeps(); else renderChores();
   }
 
   // Shows the result of an action. The window it was started from closes, but not another one that was opened since.
@@ -569,7 +571,7 @@
   function logout() {
     token = null;
     if (notices.saved !== 'off') notices.saved = null; // the next sign-in connects the phone to whoever that is
-    data = checks = chores = picked = null;
+    data = checks = chores = upkeeps = picked = null;
     known = {};
     later = [];
     stamp++;
@@ -619,7 +621,7 @@
   // The parts of the app. The number of chores waiting for this user is part of that button's text.
   function tabs() {
     const tab = (name, label, run) => {
-      const button = el('button', { ariaPressed: String(view === name) }, label);
+      const button = el('button', { ariaPressed: String(view === name || (name === 'chores' && view === 'upkeeps')) }, label);
       button.onclick = () => { if (view !== name) run(button); };
       return button;
     };
@@ -824,7 +826,8 @@
   $('refresh').onclick = () => act($('refresh'), async () => {
     const asked = view + kind;
     const [fresh, use] = view === 'stock' ? [await api('list'), useData]
-      : view === 'checks' ? [await checkApi('inspections'), useChecks] : [await api('chores'), useChores];
+      : view === 'checks' ? [await checkApi('inspections'), useChecks]
+      : view === 'upkeeps' ? [await api('upkeeps'), useUpkeeps] : [await api('chores'), useChores];
     if (view + kind === asked) use(fresh); // otherwise another part was opened in the meantime
   });
 
@@ -1337,26 +1340,29 @@
     open('משתמשים', el('ul', {}, ...users.map(u => {
       const remove = el('button', { className: 'danger' }, 'הסרה');
       remove.onclick = () => {
-        if (u.open) return removeWithHeir(u, users);
+        if (u.open || u.upkeeps) return removeWithHeir(u, users);
         if (confirm('להסיר את ' + u.name + '?')) act(remove, async () => openUsers(await api('removeUser', { name: u.name, heir: '' })));
       };
       return el('li', { className: 'split' }, el('span', {}, u.name, el('small', {}, (u.role === 'admin' ? 'מנהל/ת' : 'חבר/ה') + ' · ' + (u.email || 'בלי חשבון Google'))), remove);
     })), el('p', {}, 'הוספה או עדכון של משתמש. בשם קיים, קוד או חשבון Google שיישארו ריקים לא ישתנו.'), form);
   }
 
-  // For someone who still has open chores: another user takes them over.
+  // For someone who still has open chores, or upkeeps that are always theirs: another user takes them over.
   function removeWithHeir(u, users) {
     const heir = el('select', { required: true }, el('option', { value: '' }, 'בחירה'), ...distinct(users.map(x => x.name).filter(name => name !== u.name)).map(name => el('option', { value: name }, name)));
     const remove = el('button', { className: 'danger' }, 'הסרה והעברה');
-    const form = el('form', {}, el('p', {}, u.open === 1 ? 'יש הנפצה אחת פתוחה על שם ' + u.name + '. מי יקבל/תקבל אותה?' : 'יש ' + u.open + ' הנפצות פתוחות על שם ' + u.name + '. מי יקבל/תקבל אותן?'),
+    const form = el('form', {}, el('p', {}, 'על שם ' + u.name + ' יש ' + [u.open === 1 ? 'הנפצה אחת פתוחה' : u.open ? u.open + ' הנפצות פתוחות' : '',
+      u.upkeeps === 1 ? 'אחזקה קבועה אחת' : u.upkeeps ? u.upkeeps + ' אחזקות קבועות' : ''].filter(Boolean).join(' ו־') + '. מי ימשיך/תמשיך במקום?'),
       el('label', {}, 'אחראי/ת', heir), el('div', { className: 'actions' }, remove));
     form.onsubmit = event => {
       event.preventDefault();
       act(remove, async () => {
         const fresh = await api('removeUser', { name: u.name, heir: heir.value });
-        chores = null; // the tab loads again, with the new owner
+        // The pages load again, with the new owner; the one on screen as soon as this window closes.
+        if (view === 'chores') updateBehind('chores', undefined, chores, keepChores); else chores = null;
+        if (view === 'upkeeps') updateBehind('upkeeps', undefined, upkeeps, keepUpkeeps); else upkeeps = null;
         if (sameWindow(fresh)) openUsers(fresh);
-        toast('המשתמש/ת הוסר/ה, וההנפצות הועברו אל ' + heir.value + '.');
+        toast('המשתמש/ת הוסר/ה, והכול הועבר אל ' + heir.value + '.');
       });
     };
     open('הסרת ' + u.name, form);
@@ -1479,6 +1485,7 @@
         : el('div', { className: 'actions', style: 'margin-top:0' },
           el('button', { className: 'primary', style: 'flex-grow:3', onclick: newChores }, isAdmin() ? 'הנפצה חדשה' : 'הצעת הנפצה'),
           isAdmin() && all.length ? el('button', { onclick: () => { picked = new Set(); renderChores(); } }, 'בחירה') : ''),
+      picked ? '' : el('ul', {}, row('אחזקות', loadUpkeeps, 'עבודות קבועות והמועד הבא של כל אחת')),
       !picked && notices.can && Notification.permission === 'default' ? el('button', { style: 'width:100%;margin-top:8px', onclick: event => startNotices(event.target, renderChores) }, 'הפעלת התראות על הנפצות') : '',
       ...part('ממתינות לאישור', all.filter(c => !c.approver)),
       !picked && isAdmin() && all.some(c => !c.approver) ? approveAll(all.filter(c => !c.approver)) : '',
@@ -1580,7 +1587,7 @@
 
   function choreFields() {
     const title = el('input', { required: true, maxLength: 100, autocomplete: 'off' });
-    const details = el('textarea', { rows: 4, maxLength: 1000 });
+    const details = el('textarea', { rows: 4, maxLength: 5000 });
     const assignee = el('select', { required: true }, el('option', { value: '' }, 'בחירה'), ...distinct(chores.people).map(name => el('option', { value: name }, name)));
     return {
       labels: [el('label', {}, 'הנפצה', title), el('label', {}, 'פרטים (לא חובה)', details), el('label', {}, 'אחראי/ת', assignee)],
@@ -1691,6 +1698,148 @@
     open(suggestion ? 'הצעת הנפצה' : 'עריכת הנפצה', form);
   }
 
+  // ---------- Upkeep ----------
+  // Work that comes back. The server opens a chore for each when its day comes, and sets the next date when it is done.
+
+  function loadUpkeeps(button) {
+    if (upkeeps) {
+      view = 'upkeeps';
+      draw();
+      return updateBehind('upkeeps', undefined, upkeeps, keepUpkeeps);
+    }
+    act(button, async () => {
+      $('main').inert = true;
+      try {
+        const fresh = await api('upkeeps');
+        view = 'upkeeps';
+        keepUpkeeps(fresh);
+        finish(fresh);
+      } finally {
+        $('main').inert = false;
+      }
+    });
+  }
+
+  function keepUpkeeps(fresh) {
+    upkeeps = fresh;
+    data.waiting = fresh.waiting;
+  }
+
+  // After a change here a chore may have opened or finished, so the chores load again.
+  function useUpkeeps(fresh, message) {
+    keepUpkeeps(fresh);
+    if (view === 'chores') updateBehind('chores', undefined, chores, keepChores);
+    else chores = null;
+    return finish(fresh, message);
+  }
+
+  const daysTo = day => Math.round((Date.parse(day) - Date.parse(upkeeps.today)) / 864e5);
+  const shortDay = day => {
+    const [y, m, d] = day.split('-').map(Number);
+    return d + '/' + m + (Math.abs(daysTo(day)) > 330 ? '/' + y : '');
+  };
+  const dayName = day => ({ 0: 'היום', 1: 'מחר' })[daysTo(day)] || (daysTo(day) < 0 ? 'באיחור מ־' : '') + shortDay(day);
+  const doer = (u, v) => v.assigned || u.member; // the next time; empty when an admin still has to choose
+
+  function renderUpkeeps() {
+    const list = upkeeps.upkeeps.flatMap(u => u.versions.map((v, i) => ({ u, v, i })))
+      .sort((a, b) => (a.v.date || '').localeCompare(b.v.date || '') || a.u.title.localeCompare(b.u.title, 'he') || a.i - b.i);
+    $('main').replaceChildren(tabs(),
+      el('div', { className: 'split' }, el('h2', {}, 'אחזקות'), el('button', { onclick: event => loadChores(event.target) }, 'חזרה להנפצות')),
+      isAdmin() ? el('button', { className: 'primary', style: 'width:100%;margin-top:12px', onclick: () => editUpkeep() }, 'אחזקה חדשה') : '',
+      list.length ? el('ul', {}, ...list.map(({ u, v, i }) => upkeepRow(u, v, i))) : el('p', { className: 'empty' }, 'עדיין אין אחזקות.'));
+  }
+
+  function upkeepRow(u, v, i) {
+    const opened = u.open && u.open.parts.includes(i);
+    const late = !u.broken && daysTo(v.date) < 0;
+    const detail = u.broken ? 'משהו כאן לא תקין. צריך לערוך ולשמור.' : opened ? 'הנפצה פתוחה: ' + u.open.assignee : doer(u, v) || 'בלי אחראי/ת';
+    const button = el('button', { className: 'go' }, el('span', { style: 'flex:1' }, u.title + ' ' + v.every, el('small', {}, detail)),
+      el('span', { className: 'count' }, el('span', { className: 'answer' + (late || u.broken ? ' low-text' : '') }, u.broken ? '' : dayName(v.date))));
+    button.onclick = () => openUpkeep(u, i);
+    return el('li', { className: 'item' + (late || u.broken ? ' low' : '') }, button);
+  }
+
+  function openUpkeep(u, i) {
+    const v = u.versions[i];
+    const opened = u.open && u.open.parts.includes(i);
+    const name = u.title + ' ' + v.every;
+    if (u.broken) {
+      return open(name, el('p', { className: 'note' }, 'התדירות או המועד של האחזקה הזאת לא תקינים, אולי אחרי שינוי בגיליון. ' + (isAdmin() ? 'צריך לתקן ולשמור.' : 'מנהל/ת צריכים לתקן.')),
+        isAdmin() ? el('div', { className: 'actions' }, el('button', { onclick: () => editUpkeep(u) }, 'עריכה')) : null);
+    }
+    const args = { id: u.id, part: i, due: v.due };
+    const early = daysTo(v.date) > 0;
+    const together = opened && u.open.parts.length > 1 ? u.open.parts.map(p => u.versions[p].every).join(' + ') : '';
+    const done = el('button', { className: 'primary' }, opened ? 'סימון כגמורה' : early ? 'בוצעה מוקדם' : 'בוצעה');
+    done.onclick = () => {
+      if (!confirm(together ? 'ההנפצה כוללת ' + together + '. לסמן שהכול בוצע?' : 'לסמן ש"' + name + '" בוצעה היום? המועד הבא יהיה ' + shortDay(v.next) + '.')) return;
+      act(done, async () => useUpkeeps(await api('doneUpkeep', args), 'נשמר. המועד הבא נקבע.'));
+    };
+    open(name,
+      el('small', {}, 'המועד: ' + dayName(v.date) + (!opened && v.date < v.due ? ' (הוקדם מ־' + shortDay(v.due) + ' כדי לעשות הכול יחד)' : '')),
+      el('small', {}, u.member ? 'אחראי/ת קבוע/ה: ' + u.member : 'בלי אחראי/ת קבוע/ה'),
+      opened ? el('small', {}, 'הנפצה פתוחה אצל ' + u.open.assignee) : v.assigned ? el('small', {}, 'למועד הבא: ' + v.assigned) : null,
+      v.details ? el('p', { className: 'preview' }, v.details) : el('p', {}, 'אין תיאור.'),
+      isAdmin() ? assignFields(u, v, opened, args) : null,
+      u.canDo ? el('div', { className: 'actions' }, done, isAdmin() ? el('button', { onclick: () => editUpkeep(u) }, 'עריכה') : '') : null);
+  }
+
+  // Who does it the next time only. Afterwards it is the set member's again.
+  function assignFields(u, v, opened, args) {
+    const people = distinct(upkeeps.people).filter(name => opened || name !== u.member);
+    const who = el('select', {}, opened ? '' : el('option', { value: '' }, u.member ? u.member + ' (קבוע/ה)' : 'בלי שיבוץ'), ...people.map(name => el('option', { value: name }, name)));
+    who.value = opened ? u.open.assignee : v.assigned === u.member ? '' : v.assigned;
+    const save = el('button', { style: 'width:100%;margin-top:8px' }, opened ? 'העברת ההנפצה' : 'שיבוץ');
+    save.onclick = () => act(save, async () => useUpkeeps(await api('assignUpkeep', Object.assign({ name: who.value }, args)), opened ? 'ההנפצה הועברה.' : 'השיבוץ נשמר.'));
+    return el('div', {}, el('label', {}, opened ? 'מי מבצע/ת את ההנפצה הפתוחה' : 'מי יבצע/תבצע במועד הבא בלבד', who), save,
+      opened ? '' : el('small', { style: 'margin-top:8px' }, daysTo(v.date) > 0 ? 'ההנפצה תיפתח וההתראה תישלח ב־8:30 ביום המועד.' : 'המועד הגיע: ההנפצה תיפתח מיד, או ב־8:30 אם עוד מוקדם.'));
+  }
+
+  function editUpkeep(u) {
+    const version = (v, longer) => {
+      const every = el('select', {}, el('option', { value: '' }, 'בחירה'), ...upkeeps.every.slice(longer ? 1 : 0).map(name => el('option', { value: name }, name)));
+      const due = el('input', { type: 'date', value: v ? v.due : '', min: v && v.due < upkeeps.today ? '' : upkeeps.today });
+      const details = el('textarea', { rows: 4, maxLength: 2000, value: v ? v.details : '' });
+      every.value = v ? v.every : '';
+      if (every.selectedIndex < 0) every.value = '';
+      return {
+        labels: [el('label', {}, 'תדירות', every), el('label', {}, 'המועד הבא', due), el('label', {}, 'תיאור (לא חובה)', details)],
+        require(on) { every.required = due.required = on; },
+        read: () => ({ every: every.value, due: due.value, was: v ? v.due : '', details: details.value }),
+      };
+    };
+    const title = el('input', { required: true, maxLength: 60, autocomplete: 'off', value: u ? u.title : '' });
+    const member = el('select', {}, el('option', { value: '' }, 'בלי, מנהל/ת משבצים בכל פעם'), ...distinct(upkeeps.people).map(name => el('option', { value: name }, name)));
+    member.value = u ? u.member : '';
+    const usual = version(u && u.versions[0]);
+    const more = version(u && u.versions[1], true);
+    const both = el('input', { type: 'checkbox', checked: Boolean(u && u.versions[1]) });
+    const extra = el('div', {}, el('h3', {}, 'הגרסה המורחבת'), ...more.labels);
+    both.onchange = () => { extra.hidden = !both.checked; more.require(both.checked); };
+    both.onchange();
+    usual.require(true);
+    const save = el('button', { className: 'primary' }, 'שמירה');
+    const form = el('form', {}, el('label', {}, 'אחזקה', title), el('label', {}, 'אחראי/ת קבוע/ה', member), ...usual.labels,
+      el('label', { className: 'check' }, both, 'יש גם גרסה מורחבת, בתדירות ארוכה יותר'), extra,
+      el('small', { style: 'margin-top:12px' }, 'מועד שנופל בשישי או בשבת עובר ליום חמישי שלפניו. התיאור נכנס להנפצה כשהיא נפתחת.'),
+      el('div', { className: 'actions' }, save));
+    form.onsubmit = event => {
+      event.preventDefault();
+      const versions = [usual.read(), ...(both.checked ? [more.read()] : [])];
+      act(save, async () => useUpkeeps(await api('saveUpkeep', { id: u ? u.id : '', title: title.value, member: member.value, versions }), 'נשמר.'));
+    };
+    if (u) {
+      const remove = el('button', { type: 'button', className: 'danger' }, 'מחיקת האחזקה');
+      remove.onclick = () => {
+        if (!confirm('למחוק לצמיתות את "' + u.title + '"' + (u.versions[1] ? ', על שתי הגרסאות שלה' : '') + '?' + (u.open ? ' ההנפצה הפתוחה תישאר.' : ''))) return;
+        act(remove, async () => useUpkeeps(await api('deleteUpkeep', { id: u.id }), 'האחזקה נמחקה.'));
+      };
+      form.lastChild.append(remove);
+    }
+    open(u ? 'עריכת אחזקה' : 'אחזקה חדשה', form);
+  }
+
   // ---------- Notifications ----------
   // The phone's own service gives it an address, which the server keeps with the name of whoever is signed in. sw.js shows the notifications.
 
@@ -1759,7 +1908,7 @@
         : isApple ? 'צריך iOS 16.4 ומעלה. אפשר לעדכן בהגדרות האייפון.' : 'הדפדפן הזה לא תומך בהתראות. באנדרואיד מומלץ להשתמש ב־Chrome.')]
       : Notification.permission === 'denied'
         ? [say('ההתראות חסומות בטלפון הזה. אפשר לאשר אותן בהגדרות הטלפון, תחת ההתראות של Oranim, ואז לפתוח את האפליקציה מחדש.')]
-        : [say(isAdmin() ? 'התראה תגיע כשמקבלים הנפצה וכשהצעת הנפצה מחכה לאישור.' : 'התראה תגיע כשמקבלים הנפצה.'),
+        : [say('התראה תגיע כשמקבלים הנפצה, וכשהנפצה מאחזקה מתעכבת.' + (isAdmin() ? ' מנהלים מקבלים גם כשהצעת הנפצה מחכה לאישור או כשאחזקה מחכה לשיבוץ.' : '')),
           say('ההתראה כללית ולא מציגה פרטים. היא תגיע גם אחרי יציאה אוטומטית מהחשבון, ותיפסק אחרי "יציאה מהחשבון".'),
           el('div', { className: 'actions' }, button)]));
   }
