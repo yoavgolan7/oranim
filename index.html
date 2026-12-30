@@ -64,6 +64,14 @@
   main { position: relative; overflow-x: clip; } /* hides the lists while they slide past the edge */
   .kinds button { background: none; border: 0; border-bottom: 3px solid transparent; border-radius: 0; color: var(--muted); }
   .kinds button[aria-pressed=true] { border-bottom-color: var(--main); color: var(--ink); font-weight: 600; }
+  /* In dark mode the green of what is selected is close to the background, so it gets a light edge. */
+  :root[data-theme=dark] .tabs button[aria-pressed=true], :root[data-theme=dark] .item .pick[aria-checked=true]::after { border-color: var(--ink); }
+  :root[data-theme=dark] .tabs button[aria-pressed=true] { box-shadow: 0 0 0 1px var(--ink); }
+  :root[data-theme=dark] .kinds button[aria-pressed=true] { border-bottom-color: var(--ink); }
+  #updating { font-size: 14px; color: #ffffffcc; margin-inline: 10px auto; }
+  #unsure { font-weight: 600; border: 2px solid var(--low); }
+  #page > #unsure { max-width: 608px; margin: 12px auto 0; width: calc(100% - 32px); }
+  #unsure button { width: 100%; margin-top: 8px; }
   .ok-text { color: var(--ok); }
   /* One question of an inspection, with its three answers. */
   .choices { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-top: 8px; }
@@ -142,7 +150,7 @@
 </style>
 </head>
 <body>
-<header><div><h1>Oranim</h1><span class="tools"><button id="refresh" aria-label="רענון" data-busy="…" hidden>↻</button><button id="menu" hidden>תפריט</button></span></div></header>
+<header><div><h1>Oranim</h1><small id="updating" role="status" hidden>מתעדכן…</small><span class="tools"><button id="refresh" aria-label="רענון" data-busy="…" hidden>↻</button><button id="menu" hidden>תפריט</button></span></div></header>
 <div id="page">
 <div id="install" hidden></div>
 <main id="main">
@@ -185,6 +193,7 @@
   let token = store.get();
   let data = null;
   let checks = null; // the inspections of the kind on screen, once their tab was opened
+  let known = {}; // the last loaded inspections of each kind
   let kind = 'receiving';
   let chores = null; // { people, chores }, once their tab was opened
   let picked = null; // the ids of the chores that are ticked, while several are being chosen
@@ -213,12 +222,17 @@
   }
 
   // The body goes as plain text, because Apps Script can't answer the extra check browsers make before sending JSON.
+  // Without an answer the error is marked "unsure": the server may have done it anyway.
   async function server(name, ...args) {
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), 45000);
     let reply;
     try {
-      reply = await (await fetch(API_URL, { method: 'POST', body: JSON.stringify({ name, args }) })).json();
+      reply = await (await fetch(API_URL, { method: 'POST', body: JSON.stringify({ name, args }), signal: stop.signal })).json();
     } catch (e) {
-      throw new Error('אין תקשורת עם השרת. כדאי לבדוק את החיבור לאינטרנט ולנסות שוב.');
+      throw Object.assign(new Error('אין תקשורת עם השרת. כדאי לבדוק את החיבור לאינטרנט ולנסות שוב.'), { unsure: true });
+    } finally {
+      clearTimeout(timer);
     }
     if (reply.error) throw new Error(reply.error);
     return reply.result;
@@ -239,7 +253,143 @@
       button.textContent = label;
     }
   }
-  const api = (action, args) => server('api', token, action, args);
+
+  let opened = 0; // changes whenever a window is opened or closed by hand
+  const askedIn = new WeakMap(); // which window was open when a result was asked for
+  const sameWindow = fresh => !askedIn.has(fresh) || askedIn.get(fresh) === opened;
+  const looks = ['list', 'history', 'inspections', 'inspection', 'receivedAnswers', 'chores', 'users', 'noticeKey', 'saveDevice'];
+  async function api(action, args) {
+    const from = opened;
+    const result = looks.includes(action) ? await server('api', token, action, args) : await save(action, args);
+    if (Object(result) === result) askedIn.set(result, from);
+    return result;
+  }
+
+  // ---------- Saving once ----------
+  // Every change has an id. If the answer doesn't arrive, the same change is sent again with the same id, and the server
+  // does it only if it hasn't yet. Until that is settled, "pending" holds it, also when the app is closed.
+
+  const PENDING_MS = 5 * 60 * 60 * 1000; // the server remembers ids for 6 hours
+  const onceText = '✓ השינוי נשמר, ונספר פעם אחת בלבד.';
+  let pending = null; // { id, action, args, user, at, unsure, window }
+  try { pending = JSON.parse(localStorage.getItem('pending')); } catch (e) {}
+  let sending = null;
+  let helper = null; // the registration of sw.js, looked up when saving starts, because there is no time for it when the app closes
+
+  // PINs and contacts never stay on the phone.
+  const canKeep = change => !/User|Contact/.test(change.action);
+  function setPending(change) {
+    pending = change;
+    if (change && notices.on()) navigator.serviceWorker.getRegistration().then(r => { helper = r; }, () => {});
+    try {
+      if (change && canKeep(change)) localStorage.setItem('pending', JSON.stringify(Object.assign({}, change, { window: undefined })));
+      else localStorage.removeItem('pending');
+    } catch (e) {}
+  }
+
+  async function save(action, args) {
+    while (sending) await sending.catch(() => {});
+    if (pending) {
+      const earlier = pending;
+      const result = await settleSave();
+      if (JSON.stringify([earlier.action, earlier.args]) === JSON.stringify([action, args])) return result;
+      takeIn(earlier, result);
+      if (earlier.action === action && (action !== 'change' || earlier.args.number === args.number)) {
+        throw new Error('השינוי הקודם אושר רק עכשיו, ונספר פעם אחת. כדאי לבדוק אם השינוי הזה עדיין נחוץ, ואז לשמור שוב.');
+      }
+    }
+    setPending({ id: crypto.randomUUID(), action, args, user: data.me.name, at: Date.now(), window: opened });
+    return settleSave();
+  }
+
+  function settleSave() {
+    const change = pending;
+    return sending = (async () => {
+      try {
+        for (let turn = 1; ; turn++) {
+          try {
+            const result = await server('api', token, change.action, change.args, change.id);
+            if (change.unsure || result.repeated) result.once = true;
+            if (change.action === 'saveInspection') dropDraft(draftKey(change.args));
+            setPending(null);
+            showUnsure('');
+            return result;
+          } catch (e) {
+            // A clear refusal ends it. When signed out, an earlier try may still have worked, so then it waits for the next sign-in.
+            if (!e.unsure && !(change.unsure && e.message.includes('LOGIN_REQUIRED'))) {
+              setPending(null);
+              showUnsure('');
+            }
+            if (!e.unsure) throw e;
+            change.unsure = true;
+            setPending(change);
+            showUnsure(turn < 3 ? 'trying' : 'stuck');
+            if (turn === 3) throw e;
+            await new Promise(done => setTimeout(done, turn * 2000));
+          }
+        }
+      } finally {
+        sending = null;
+      }
+    })();
+  }
+
+  // Shows the result of a change that was settled later than usual. The window it came from closes, and so does one that shows the old quantities.
+  function takeIn(change, result) {
+    const outdated = change.action === 'change' && sheet.dataset.item === change.args.number;
+    askedIn.set(result, outdated ? opened : change.window === undefined ? -1 : change.window);
+    if (result.items) useData(result);
+    else if (result.inspections) useChecks(Object.assign(result, { kind: change.args.kind }));
+    else if (result.chores) useChores(result);
+  }
+
+  async function settleNow() {
+    if (!pending || sending || !data) return;
+    const change = pending;
+    showUnsure('trying');
+    try {
+      takeIn(change, await settleSave());
+      toast(onceText);
+    } catch (e) {
+      if (e.message.includes('LOGIN_REQUIRED')) return logout();
+      toast(e.unsure ? e.message : 'השינוי האחרון לא נשמר: ' + e.message);
+    }
+  }
+
+  // After signing in: a change that is still open is checked, unless it is someone else's or too old to check safely.
+  function resumePending() {
+    if (!pending) return;
+    if (pending.user === data.me.name && Date.now() - pending.at < PENDING_MS) return settleNow();
+    if (pending.user === data.me.name) toast('שינוי מלפני כמה שעות לא אושר. כדאי לבדוק אם הוא נשמר.');
+    setPending(null);
+    showUnsure('');
+  }
+
+  // The warning sits at the top of the open window, or of the page when none is open.
+  const unsure = el('div', { id: 'unsure', className: 'note', role: 'alert', hidden: true });
+  function showUnsure(state) {
+    unsure.hidden = !state;
+    if (state) {
+      unsure.replaceChildren(state === 'trying' ? 'לא התקבל אישור מהשרת, אז לא ברור אם השינוי נשמר. בודקים שוב…'
+        : state === 'login' ? 'השינוי האחרון עוד לא אושר. הוא ייבדק אחרי הכניסה.'
+        : 'השינוי האחרון עוד לא אושר. אפשר לנסות שוב, והוא לא ייספר פעמיים.',
+      state === 'stuck' ? el('button', { type: 'button', onclick: settleNow }, 'ניסיון נוסף') : '');
+    }
+    placeUnsure();
+  }
+  function placeUnsure() {
+    if (dialog.open && !closing && sheet.firstChild) sheet.firstChild.after(unsure);
+    else $('main').before(unsure);
+  }
+
+  addEventListener('online', settleNow);
+  // Leaving in the middle of saving: sw.js finishes it and shows a notification, if notifications are on. Coming back: check again.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') return settleNow();
+    if (!pending || !token || !canKeep(pending) || !notices.on() || !helper || !helper.active) return;
+    const { id, action, args } = pending;
+    helper.active.postMessage({ token, action, args, id });
+  });
 
   // ---------- Showing and closing the dialog ----------
 
@@ -278,11 +428,16 @@
   }
 
   let dirty = false; // something was typed and not saved yet
-  dialog.addEventListener('input', event => { if (event.target.matches('input, textarea')) dirty = true; });
+  dialog.addEventListener('input', event => { if (event.target.matches('input, textarea, form select')) dirty = true; });
+  let discard = null; // what else to do when the open window is closed without saving
 
   function dismiss(close) {
-    if (!closing && (!dirty || confirm('לסגור בלי לשמור את השינויים?'))) close();
+    if (closing || (dirty && !confirm('לסגור בלי לשמור את השינויים?'))) return;
+    opened++;
+    if (discard) discard();
+    close();
   }
+  dialog.addEventListener('close', () => { placeUnsure(); catchUp(); });
   dialog.addEventListener('cancel', event => { event.preventDefault(); dismiss(hide); }); // Esc, or Back on Android
 
   let pressedOutside = false; // so that a drag which merely ends outside doesn't close it
@@ -330,11 +485,57 @@
     page.classList.toggle('lower-half', scrollY > 0 && scrollY > (page.scrollHeight - innerHeight) / 2);
   }, { passive: true });
 
+  function draw() {
+    if (view === 'stock') renderList(); else if (view === 'checks') renderChecks(); else renderChores();
+  }
+
+  // Shows the result of an action. The window it was started from closes, but not another one that was opened since.
+  // Returns whether it was still that window.
+  function finish(fresh, message) {
+    const here = sameWindow(fresh);
+    stamp++;
+    later = [];
+    if (here) hide();
+    draw();
+    if (fresh.warning || message || fresh.once) toast(fresh.warning || (fresh.once ? onceText : message));
+    return here;
+  }
+
   function useData(fresh, message) {
     data = fresh;
-    hide();
-    if (view === 'stock') renderList(); else if (view === 'checks') renderChecks(); else renderChores();
-    if (fresh.warning || message) toast(fresh.warning || message);
+    return finish(fresh, message);
+  }
+
+  // ---------- Updating in the background ----------
+  // A tab that was opened before shows what it had at once, and is redrawn when the new list arrives, but never under someone's fingers.
+
+  let stamp = 0; // changes with every result that is shown, so that an older list never replaces a newer one
+  let later = []; // updates that wait until the screen is free
+  let updates = 0;
+  const inUse = () => dialog.open || picked || $('main').contains(document.activeElement) && document.activeElement.matches('input');
+  function catchUp() {
+    if (!later.length || inUse()) return;
+    const ready = later;
+    later = [];
+    ready.forEach(use => use());
+  }
+  $('main').addEventListener('focusout', () => setTimeout(catchUp));
+
+  async function updateBehind(action, args, old, use) {
+    const started = stamp;
+    $('updating').hidden = !++updates;
+    try {
+      const fresh = await api(action, args);
+      if (stamp !== started || JSON.stringify(fresh) === JSON.stringify(old)) return;
+      later.push(() => { use(fresh); draw(); });
+      catchUp();
+    } catch (e) {
+      if (stamp !== started) return;
+      if (!e.message.includes('LOGIN_REQUIRED')) toast('הרשימה לא התעדכנה. ' + e.message);
+      else if (!dialog.open) logout(); // what is being typed stays; the next action asks to sign in
+    } finally {
+      $('updating').hidden = !--updates;
+    }
   }
 
   // ---------- Login ----------
@@ -342,16 +543,23 @@
   // After signing in, or when the app opens and the sign-in is still valid.
   async function enter(fresh) {
     keepNotices().catch(() => {}); // tried again the next time the app opens
-    if (!wantChores) return useData(fresh);
-    const found = await api('chores');
-    data = fresh;
-    view = 'chores';
-    wantChores = false;
-    useChores(found);
+    if (wantChores) {
+      const found = await api('chores');
+      data = fresh;
+      view = 'chores';
+      wantChores = false;
+      useChores(found);
+    } else useData(fresh);
+    if (myDrafts().length) toast('יש ביקורת שלא נשמרה. היא מחכה בלשונית "ביקורות".');
+    resumePending();
   }
 
   // Someone who leaves on purpose stops getting notifications on this phone. After an automatic sign-out they continue.
   async function leave() {
+    if (pending && !confirm('השינוי האחרון עוד לא אושר, ואחרי היציאה הוא לא ייבדק שוב. לצאת בכל זאת?')) return;
+    if (myDrafts().length && !confirm('יש ביקורת שלא נשמרה, והיא תימחק מהמכשיר. לצאת בכל זאת?')) return;
+    setPending(null);
+    writeDrafts(readDrafts().filter(d => d.user !== data.me.name));
     await stopNotices();
     wantChores = false;
     unsent = null;
@@ -362,10 +570,14 @@
     token = null;
     if (notices.saved !== 'off') notices.saved = null; // the next sign-in connects the phone to whoever that is
     data = checks = chores = picked = null;
+    known = {};
+    later = [];
+    stamp++;
     view = 'stock';
     kind = 'receiving';
     store.set(null);
     hide();
+    showUnsure(pending ? 'login' : '');
     renderLogin();
   }
 
@@ -495,10 +707,14 @@
 
   function open(title, ...content) {
     dirty = false;
+    discard = null;
+    opened++;
+    delete sheet.dataset.item;
     sheet.replaceChildren(
       el('div', { className: 'split' }, el('h2', {}, title), el('button', { onclick: () => dismiss(hide) }, 'סגירה')),
       ...content.filter(Boolean));
     show();
+    placeUnsure();
     sheet.scrollTop = 0;
   }
 
@@ -552,6 +768,7 @@
           el('button', { onclick: () => editItem(item) }, 'עריכת פריט'),
           el('button', { onclick: () => openItemContact(item) }, 'אנשי קשר והודעה')),
       ] : []));
+    sheet.dataset.item = item.number;
   }
 
   function editItem(item) {
@@ -574,13 +791,14 @@
       const args = { original: item && item.number };
       Object.keys(f).forEach(key => { args[key] = f[key].value; });
       act(save, async () => {
-        useData(await api('saveItem', args), 'נשמר.');
-        if (!item) openItem(data.items.find(i => i.number === args.number.trim()));
+        const here = useData(await api('saveItem', args), 'נשמר.');
+        if (!item && here) openItem(data.items.find(i => i.number === args.number.trim()));
       });
     };
     if (item) {
       const remove = el('button', { type: 'button', className: 'danger' }, 'מחיקת הפריט');
       remove.onclick = () => {
+        if (item.asked) return deleteItem(item);
         if (confirm('למחוק את "' + item.name + '" ואת כל הכמויות שלו?')) {
           act(remove, async () => useData(await api('deleteItem', { number: item.number }), 'הפריט נמחק.'));
         }
@@ -588,6 +806,19 @@
       form.lastChild.append(remove);
     }
     open(item ? 'עריכת פריט' : 'פריט חדש', form);
+  }
+
+  // For an item with a questionnaire, which can stay in the spreadsheet for later.
+  function deleteItem(item) {
+    const button = (label, questions) => {
+      const node = el('button', { className: 'danger' }, label);
+      node.onclick = () => act(node, async () => useData(await api('deleteItem', { number: item.number, questions }), 'הפריט נמחק.'));
+      return node;
+    };
+    open('מחיקת "' + item.name + '"',
+      el('p', {}, 'הפריט וכל הכמויות שלו יימחקו לצמיתות. יש לו גם שאלון ביקורת. מה לעשות איתו?'),
+      el('div', { className: 'actions' }, button('למחוק גם את השאלון', 'delete'), button('להשאיר את השאלון', 'keep')),
+      el('small', { style: 'margin-top:8px' }, 'שאלון שנשאר מחכה בגיליון, ויחזור לפעול אם יתווסף פריט עם אותו מק"ט. ביקורות שכבר מולאו נשארות בכל מקרה.'));
   }
 
   $('refresh').onclick = () => act($('refresh'), async () => {
@@ -633,26 +864,46 @@
     receiving: { title: 'ביקורת קבלה', none: 'עדיין אין ביקורות קבלה.', pick: 'איזה פריט הגיע?' },
     final: { title: 'ביקורת סופית', none: 'עדיין אין ביקורות סופיות.', pick: 'איזה פריט מוכן להחזרה?' },
   };
-  const checkApi = (action, args) => api(action, Object.assign({ kind }, args));
+  // Lists come with their kind, because the other one may be on screen by the time they arrive.
+  async function checkApi(action, args) {
+    const asked = Object.assign({ kind }, args);
+    const result = await api(action, asked);
+    return result.inspections ? Object.assign(result, { kind: asked.kind }) : result;
+  }
 
   const answerNames = { ok: '✓ תקין', bad: '✕ לא תקין', na: 'לא רלוונטי' };
   let checkSearch = '';
   const ltr = text => '\u2066' + text + '\u2069'; // keeps 007-A from showing as A-007 inside Hebrew text
 
   function loadChecks(button, wanted) {
+    const show = () => {
+      const old = kind !== wanted && $('checks');
+      picked = null;
+      view = 'checks';
+      kind = wanted;
+      checks = known[wanted];
+      draw();
+      if (old) slideChecks(old);
+    };
+    if (known[wanted]) {
+      const old = known[wanted];
+      show();
+      return updateBehind('inspections', { kind: wanted }, Object.assign({}, old, { kind: undefined }), fresh => keepChecks(Object.assign(fresh, { kind: wanted })));
+    }
     act(button, async () => {
       $('main').inert = true; // nothing of the old kind can be opened while the new one loads
       try {
-        const fresh = await api('inspections', { kind: wanted });
-        const old = kind !== wanted && $('checks');
-        view = 'checks';
-        kind = wanted;
-        useChecks(fresh);
-        if (old) slideChecks(old);
+        keepChecks(await checkApi('inspections', { kind: wanted }));
+        show();
       } finally {
         $('main').inert = false;
       }
     });
+  }
+
+  function keepChecks(fresh) {
+    known[fresh.kind] = fresh;
+    if (fresh.kind === kind) checks = fresh;
   }
 
   // The new list comes in from the side of its button and pushes the old one out.
@@ -678,10 +929,34 @@
   }
 
   function useChecks(fresh, message) {
-    checks = fresh;
-    hide();
-    renderChecks();
-    if (message) toast(message);
+    keepChecks(fresh);
+    return finish(fresh, message);
+  }
+
+  // ---------- Drafts ----------
+  // An inspection that is being filled in stays on this phone until it is saved, closed without saving, or a day old.
+  // It is offered only to whoever started it.
+
+  const DRAFT_MS = 24 * 60 * 60 * 1000;
+  const draftKey = check => check.kind + '|' + (check.id || 'new ' + check.number);
+  function readDrafts() {
+    try { return (JSON.parse(localStorage.getItem('drafts')) || []).filter(d => Date.now() - d.at < DRAFT_MS); } catch (e) { return []; }
+  }
+  function writeDrafts(list) {
+    try { list.length ? localStorage.setItem('drafts', JSON.stringify(list)) : localStorage.removeItem('drafts'); } catch (e) {}
+  }
+  const myDrafts = () => readDrafts().filter(d => d.user === data.me.name);
+  const dropDraft = key => writeDrafts(readDrafts().filter(d => d.key !== key || (data && d.user !== data.me.name)));
+  writeDrafts(readDrafts()); // clears old ones
+
+  function draftRows() {
+    const found = myDrafts().filter(d => d.kind === kind);
+    return found.length ? [el('h3', {}, 'לא נשמרו, רק במכשיר הזה (' + found.length + ')'), el('ul', {}, ...found.map(d => {
+      const button = el('button', { className: 'go' }, el('span', {}, d.name, el('small', {}, d.serial ? 'מס׳ סידורי ' + ltr(d.serial) : 'בלי מספר סידורי'),
+        el('small', { className: 'low-text' }, 'לחיצה ממשיכה את המילוי')));
+      button.onclick = () => showCheck(d.id ? { id: d.id } : { number: d.number }, button, d);
+      return el('li', { className: 'item' }, button);
+    }))] : [];
   }
 
   function renderChecks() {
@@ -699,6 +974,7 @@
     $('main').replaceChildren(tabs(), kindSwitch(), el('div', { id: 'checks' },
       checks.forms.length ? el('button', { className: 'primary', style: 'width:100%;margin-bottom:12px', onclick: pickForm }, 'ביקורת חדשה')
         : el('p', { className: 'empty' }, 'עדיין לא נוספו שאלונים.'),
+      ...draftRows(),
       ...(checks.inspections.length ? [search] : []), list));
   }
 
@@ -713,13 +989,18 @@
   }
 
   // Loads one inspection. The button is only disabled, because its text has several parts.
-  async function showCheck(args, button) {
+  async function showCheck(args, button, draft) {
     button.disabled = true;
     const asked = kind;
     try {
       const check = await checkApi('inspection', args);
       if (kind !== asked) return; // switched to the other kind in the meantime
-      if (check.id) openCheck(check); else fillCheck(check);
+      if (draft && check.finisher) {
+        dropDraft(draft.key);
+        toast('הביקורת כבר סומנה כגמורה, ולכן אי אפשר להמשיך למלא אותה.');
+        draw();
+      }
+      if (check.id && (!draft || check.finisher)) openCheck(check); else fillCheck(check);
     } catch (e) {
       if (e.message.includes('LOGIN_REQUIRED')) return logout();
       toast(e.message);
@@ -783,6 +1064,8 @@
   }
 
   function fillCheck(check) {
+    const key = draftKey(Object.assign({}, check, { kind }));
+    const draft = myDrafts().find(d => d.key === key);
     const serial = el('input', { value: check.serial, required: true, autocomplete: 'off', dir: 'ltr' });
     const lines = [];
     const progress = el('small', {});
@@ -798,6 +1081,7 @@
         dirty = true;
         draw();
         count();
+        keep();
         if (state.answer === 'bad') note.focus();
       } }, label));
       const draw = () => {
@@ -811,12 +1095,22 @@
         note.value = text;
         draw();
       };
-      note.oninput = () => { state.copied = false; copied.hidden = true; };
+      note.oninput = () => { state.copied = false; copied.hidden = true; keep(); };
       state.node = el('li', {}, q.question, copied, el('div', { className: 'choices', role: 'group', ariaLabel: q.question }, ...buttons), note);
       draw();
       lines.push(state);
       return state.node;
     }
+
+    const started = { key, kind, user: data.me.name, id: check.id, number: check.number, name: check.name };
+    const answerOf = l => ({ index: l.index, question: l.question, answer: l.answer, note: l.answer === 'bad' ? l.note.value.trim() : '' });
+    const changed = l => l.answer !== l.before.answer || answerOf(l).note !== l.before.note;
+    function keep() {
+      const answers = lines.filter(changed).map(l => Object.assign(answerOf(l), { copied: l.copied }));
+      const others = readDrafts().filter(d => d.key !== key || d.user !== started.user);
+      writeDrafts(answers.length || serial.value !== check.serial ? others.concat(Object.assign({ at: Date.now(), serial: serial.value, answers }, started)) : others);
+    }
+    serial.oninput = keep;
 
     // A final inspection starts with some answers from the receiving inspection of the same serial number.
     // Only empty questions are filled in, and a corrected serial number replaces what was copied for the old one.
@@ -831,6 +1125,7 @@
           if (!target.answer) target.fill(a.answer, a.note, true);
         });
         count();
+        if (sheet.contains(serial)) keep();
       }).catch(e => { if (e.message.includes('LOGIN_REQUIRED')) logout(); else toast(e.message); });
     };
 
@@ -844,8 +1139,7 @@
           missing[0].node.scrollIntoView({ block: 'center', behavior: 'smooth' });
           return toast('כדי לסיים צריך לענות על כל השאלות. נשארו ' + missing.length + '.');
         }
-        const changes = lines.map(l => ({ index: l.index, question: l.question, answer: l.answer, note: l.answer === 'bad' ? l.note.value.trim() : '' }))
-          .filter((c, i) => c.answer !== lines[i].before.answer || c.note !== lines[i].before.note);
+        const changes = lines.filter(changed).map(answerOf);
         useChecks(await checkApi('saveInspection', { id: check.id, number: check.number, serial: serial.value, changes, finish }),
           finish ? 'הביקורת הסתיימה.' : 'נשמר. כל אחד יכול להמשיך ולסיים.');
       });
@@ -856,10 +1150,26 @@
     done.onclick = () => send(done, true);
 
     const content = sectionsOf(check).flatMap(([section, questions]) => [section ? el('h3', {}, section) : null, el('ul', {}, ...questions.flatMap(q => withHint(q, line(q))))]);
+    if (draft) {
+      serial.value = draft.serial;
+      draft.answers.forEach(a => {
+        const target = lines.find(l => l.index === a.index && l.question === a.question);
+        if (target) target.fill(a.answer, a.note, a.copied);
+      });
+    }
     count();
-    open(kinds[kind].title + ': ' + check.name, el('small', {}, 'מק"ט ' + check.number), el('label', {}, 'מספר סידורי', serial), ...content, progress,
+    const restart = el('button', { type: 'button', style: 'width:100%;margin-top:8px' }, 'להתחיל מחדש');
+    restart.onclick = () => {
+      if (!confirm('למחוק את המילוי שלא נשמר ולהתחיל מחדש?')) return;
+      dropDraft(key);
+      fillCheck(check);
+    };
+    open(kinds[kind].title + ': ' + check.name, el('small', {}, 'מק"ט ' + check.number),
+      draft ? el('div', { className: 'note' }, 'המילוי הקודם שלא נשמר שוחזר. צריך לשמור אותו.', restart) : null, el('label', {}, 'מספר סידורי', serial), ...content, progress,
       el('div', { className: 'actions' }, done, save),
       el('small', { style: 'margin-top:8px' }, 'אחרי הסיום הביקורת ננעלת. ביקורת שנשמרה בלי לסיים נשארת פתוחה לכל החברים.'));
+    dirty = Boolean(draft);
+    discard = () => { dropDraft(key); if (view === 'checks') draw(); };
   }
 
   // ---------- Locations ----------
@@ -899,15 +1209,14 @@
     form.onsubmit = event => {
       event.preventDefault();
       act(save, async () => {
-        useData(await api('saveLocation', { original: location && location.name, name: name.value, counted: counted.checked }), 'נשמר.');
-        openLocations();
+        if (useData(await api('saveLocation', { original: location && location.name, name: name.value, counted: counted.checked }), 'נשמר.')) openLocations();
       });
     };
     if (location) {
       const remove = el('button', { type: 'button', className: 'danger' }, 'מחיקת המיקום');
       remove.onclick = () => {
         if (confirm('למחוק את המיקום "' + location.name + '"?')) {
-          act(remove, async () => { useData(await api('deleteLocation', { name: location.name }), 'המיקום נמחק.'); openLocations(); });
+          act(remove, async () => { if (useData(await api('deleteLocation', { name: location.name }), 'המיקום נמחק.')) openLocations(); });
         }
       };
       form.lastChild.append(remove);
@@ -922,26 +1231,90 @@
       : el('p', { className: 'empty' }, 'עדיין אין פעולות.'));
   }
 
+  // The files are made on the phone, from a list that was just loaded.
+  function exportRows(items) {
+    return [['מק"ט', 'שם', 'קטגוריה', 'מינימום', 'סה"כ', 'מצב', 'פירוט מיקומים'], ...items.map(i => [
+      i.number, i.name, i.category, i.min === null ? '' : i.min, i.total, i.low ? 'חסר' : 'תקין',
+      i.stock.map(s => s.location + ': ' + s.qty + (s.counted ? '' : ' (לא נספר)')).join(', '),
+    ])];
+  }
+
+  function csvFile(rows) {
+    // The apostrophe keeps Excel from running text as a formula. The mark at the start is for Hebrew in Excel.
+    const cell = v => '"' + (typeof v === 'string' && /^[=+\-@\t\r]/.test(v) ? "'" + v : String(v)).replace(/"/g, '""') + '"';
+    return new TextEncoder().encode('\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n'));
+  }
+
+  // An Excel file is a zip of a few small XML files.
+  function excelFile(rows) {
+    const safe = v => String(v).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const cell = (v, r, c) => {
+      const start = '<c r="' + 'ABCDEFG'[c] + (r + 1) + '"' + (r ? '' : ' s="1"');
+      return typeof v === 'number' ? start + '><v>' + v + '</v></c>' : start + ' t="inlineStr"><is><t xml:space="preserve">' + safe(v) + '</t></is></c>';
+    };
+    const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+    const main = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
+    const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const links = list => xml + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      list.map(([type, target], i) => '<Relationship Id="rId' + (i + 1) + '" Type="' + office + '/' + type + '" Target="' + target + '"/>').join('') + '</Relationships>';
+    const kind = 'application/vnd.openxmlformats-officedocument.spreadsheetml.';
+    return zip([
+      ['[Content_Types].xml', xml + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="' + kind + 'sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="' + kind + 'worksheet+xml"/>' +
+        '<Override PartName="/xl/styles.xml" ContentType="' + kind + 'styles+xml"/></Types>'],
+      ['_rels/.rels', links([['officeDocument', 'xl/workbook.xml']])],
+      ['xl/workbook.xml', xml + '<workbook ' + main + ' xmlns:r="' + office + '"><sheets><sheet name="מלאי" sheetId="1" r:id="rId1"/></sheets></workbook>'],
+      ['xl/_rels/workbook.xml.rels', links([['worksheet', 'worksheets/sheet1.xml'], ['styles', 'styles.xml']])],
+      ['xl/styles.xml', xml + '<styleSheet ' + main + '><fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><name val="Arial"/></font></fonts>' +
+        '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders>' +
+        '<cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf xfId="0"/><xf xfId="0" fontId="1" applyFont="1"/></cellXfs></styleSheet>'],
+      ['xl/worksheets/sheet1.xml', xml + '<worksheet ' + main + '><sheetViews><sheetView rightToLeft="1" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
+        '<cols>' + [16, 32, 12, 10, 10, 10, 60].map((width, i) => '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + width + '" customWidth="1"/>').join('') + '</cols>' +
+        '<sheetData>' + rows.map((row, r) => '<row r="' + (r + 1) + '">' + row.map((v, c) => cell(v, r, c)).join('') + '</row>').join('') + '</sheetData></worksheet>'],
+    ]);
+  }
+
+  function zip(files) {
+    const table = Array.from({ length: 256 }, (_, n) => { for (let i = 0; i < 8; i++) n = n & 1 ? n >>> 1 ^ 0xedb88320 : n >>> 1; return n; });
+    const check = bytes => ~bytes.reduce((sum, b) => sum >>> 8 ^ table[(sum ^ b) & 255], -1);
+    const number = (n, size) => Array.from({ length: size }, (_, i) => n >>> 8 * i & 255);
+    const out = [];
+    const index = [];
+    const add = (to, ...parts) => parts.forEach(part => { for (const b of part) to.push(b); });
+    files.forEach(([name, text]) => {
+      const [title, bytes] = [name, text].map(t => new TextEncoder().encode(t));
+      const facts = [20, 0x800, 0, 0, 0x21].flatMap(n => number(n, 2)) // version, names in UTF-8, not compressed, 1.1.1980 00:00
+        .concat(...[check(bytes), bytes.length, bytes.length].map(n => number(n, 4)), number(title.length, 2), number(0, 2));
+      add(index, number(0x02014b50, 4), number(20, 2), facts, number(0, 10), number(out.length, 4), title);
+      add(out, number(0x04034b50, 4), facts, title, bytes);
+    });
+    const start = out.length;
+    add(out, index, number(0x06054b50, 4), number(0, 4), number(files.length, 2), number(files.length, 2), number(index.length, 4), number(start, 4), number(0, 2));
+    return Uint8Array.from(out);
+  }
+
   // Preparing and sharing are separate taps, because phones only allow sharing right after a tap.
   function openExport() {
     const result = el('div', { className: 'actions' });
-    const make = (label, format) => {
+    const make = (label, ending, mime, build) => {
       const button = el('button', {}, label);
       button.onclick = () => act(button, async () => {
-        const f = await api('export', { format });
-        const bytes = Uint8Array.from(atob(f.base64), c => c.charCodeAt(0));
-        const file = new File([bytes], f.name, { type: f.mime });
+        const { items } = await api('list');
+        const now = new Date();
+        const name = 'stock-' + [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-') + '.' + ending;
+        const file = new File([build(exportRows(items))], name, { type: mime });
         const share = el('button', { className: 'primary' }, 'שיתוף');
         share.onclick = () => navigator.share({ files: [file] })
           .catch(e => { if (e.name !== 'AbortError') toast('השיתוף לא זמין כאן. אפשר להוריד ולשתף את הקובץ.'); });
         result.replaceChildren(
-          el('a', { className: 'button', href: URL.createObjectURL(file), download: f.name }, 'הורדת ' + label),
+          el('a', { className: 'button', href: URL.createObjectURL(file), download: name }, 'הורדת ' + label),
           ...(navigator.canShare && navigator.canShare({ files: [file] }) ? [share] : []));
       });
       return button;
     };
     open('ייצוא ושיתוף', el('p', {}, 'איזה קובץ להכין?'),
-      el('div', { className: 'actions' }, make('Excel', 'xlsx'), make('PDF', 'pdf'), make('CSV', 'csv')), result);
+      el('div', { className: 'actions' }, make('Excel', 'xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', excelFile), make('CSV', 'csv', 'text/csv', csvFile)), result);
   }
 
   function openUsers(users) {
@@ -955,15 +1328,38 @@
     const form = el('form', {}, el('label', {}, 'שם', name), el('label', {}, 'חשבון Google לכניסה', email), el('label', {}, 'קוד אישי (6 ספרות)', pin), el('label', {}, 'הרשאה', role), el('div', { className: 'actions' }, save));
     form.onsubmit = event => {
       event.preventDefault();
-      act(save, async () => { openUsers(await api('saveUser', { name: name.value, email: email.value, pin: pin.value, role: role.value })); toast('נשמר.'); });
+      act(save, async () => {
+        const fresh = await api('saveUser', { name: name.value, email: email.value, pin: pin.value, role: role.value });
+        if (sameWindow(fresh)) openUsers(fresh);
+        toast('נשמר.');
+      });
     };
     open('משתמשים', el('ul', {}, ...users.map(u => {
       const remove = el('button', { className: 'danger' }, 'הסרה');
       remove.onclick = () => {
-        if (confirm('להסיר את ' + u.name + '?')) act(remove, async () => openUsers(await api('removeUser', { name: u.name })));
+        if (u.open) return removeWithHeir(u, users);
+        if (confirm('להסיר את ' + u.name + '?')) act(remove, async () => openUsers(await api('removeUser', { name: u.name, heir: '' })));
       };
       return el('li', { className: 'split' }, el('span', {}, u.name, el('small', {}, (u.role === 'admin' ? 'מנהל/ת' : 'חבר/ה') + ' · ' + (u.email || 'בלי חשבון Google'))), remove);
     })), el('p', {}, 'הוספה או עדכון של משתמש. בשם קיים, קוד או חשבון Google שיישארו ריקים לא ישתנו.'), form);
+  }
+
+  // For someone who still has open chores: another user takes them over.
+  function removeWithHeir(u, users) {
+    const heir = el('select', { required: true }, el('option', { value: '' }, 'בחירה'), ...distinct(users.map(x => x.name).filter(name => name !== u.name)).map(name => el('option', { value: name }, name)));
+    const remove = el('button', { className: 'danger' }, 'הסרה והעברה');
+    const form = el('form', {}, el('p', {}, u.open === 1 ? 'יש הנפצה אחת פתוחה על שם ' + u.name + '. מי יקבל/תקבל אותה?' : 'יש ' + u.open + ' הנפצות פתוחות על שם ' + u.name + '. מי יקבל/תקבל אותן?'),
+      el('label', {}, 'אחראי/ת', heir), el('div', { className: 'actions' }, remove));
+    form.onsubmit = event => {
+      event.preventDefault();
+      act(remove, async () => {
+        const fresh = await api('removeUser', { name: u.name, heir: heir.value });
+        chores = null; // the tab loads again, with the new owner
+        if (sameWindow(fresh)) openUsers(fresh);
+        toast('המשתמש/ת הוסר/ה, וההנפצות הועברו אל ' + heir.value + '.');
+      });
+    };
+    open('הסרת ' + u.name, form);
   }
 
   // A list of input lines that can grow and shrink. "make" returns the inputs of one line.
@@ -1041,6 +1437,13 @@
   // ---------- Chores ----------
 
   function loadChores(button) {
+    if (chores) {
+      picked = null;
+      view = 'chores';
+      wantChores = false;
+      draw();
+      return updateBehind('chores', undefined, chores, keepChores);
+    }
     act(button, async () => {
       $('main').inert = true;
       try {
@@ -1055,12 +1458,14 @@
     });
   }
 
-  function useChores(fresh, message) {
+  function keepChores(fresh) {
     chores = fresh;
     data.waiting = fresh.waiting;
-    hide();
-    renderChores();
-    if (message) toast(message);
+  }
+
+  function useChores(fresh, message) {
+    keepChores(fresh);
+    return finish(fresh, message);
   }
 
   function renderChores() {
@@ -1114,7 +1519,7 @@
       action('אישור', waiting, 'primary', 'לאשר ולפתוח ' + name(waiting) + '?' + rest(waiting), () => approve(waiting), 'ההצעות אושרו ונפתחו.'),
       action('סיום', open, '', 'לסמן כגמור: ' + name(open) + '?' + rest(open), () => api('finishChores', { ids: open.map(c => c.id) }), 'סומן כגמור.'),
       action('מחיקה', ticked, 'danger', 'למחוק לצמיתות ' + name(ticked) + '?', () => api('deleteChores', { ids: ticked.map(c => c.id) }), 'נמחק.'),
-      el('button', { onclick: () => { picked = null; renderChores(); } }, 'ביטול'));
+      el('button', { onclick: () => { picked = null; renderChores(); catchUp(); } }, 'ביטול'));
   }
 
   const approve = list => api('approveChores', { chores: list.map(({ id, title, details, assignee }) => ({ id, title, details, assignee })) });
@@ -1256,7 +1661,7 @@
           useChores(await api('saveChores', { chores: sending }), isAdmin() ? one ? 'ההנפצה נפתחה.' : sending.length + ' הנפצות נפתחו.'
             : one ? 'ההצעה נשלחה לאישור.' : sending.length + ' הצעות נשלחו לאישור.');
         } catch (e) {
-          if (e.message.includes('LOGIN_REQUIRED')) unsent = { user: me, list: sending };
+          if (e.message.includes('LOGIN_REQUIRED') && !pending) unsent = { user: me, list: sending };
           throw e;
         } finally {
           sheet.inert = false;
@@ -1388,7 +1793,8 @@
     const intercepted = new Promise(done => setTimeout(done, 1400));
     Promise.all([api('list'), intercepted]).then(([fresh]) => enter(fresh)).catch(e => {
       if (e.message.includes('LOGIN_REQUIRED')) return logout();
-      $('main').replaceChildren(el('p', { className: 'empty' }, 'הטעינה נכשלה. כדאי לבדוק את החיבור ולרענן את הדף.'));
+      $('main').replaceChildren(el('p', { className: 'empty' }, 'הטעינה נכשלה. כדאי לבדוק את החיבור לאינטרנט.'),
+        el('button', { className: 'primary', style: 'width:100%', onclick: () => location.reload() }, 'ניסיון נוסף'));
     });
   }
 })();
