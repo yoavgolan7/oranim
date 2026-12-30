@@ -26,6 +26,7 @@
   /* iPhones show this color when the page is pulled past its top or bottom edge.
      A background on body would override it, so the page color is on #page instead. */
   html { background: var(--main); }
+  html:has(dialog[open]) { overflow: hidden; } /* the page behind an open window stays where it is */
   html.lower-half { background: var(--bg); }
   #page { flex: 1; background: var(--bg); }
   header::before { content: ''; position: absolute; inset: auto 0 100%; height: 50vh; background: var(--main); }
@@ -73,6 +74,7 @@
   .choices button:nth-child(1)[aria-pressed=true] { background: var(--ok-fill); border-color: var(--ok-fill); }
   .choices button:nth-child(2)[aria-pressed=true] { background: var(--low-fill); border-color: var(--low-fill); }
   .choices button:nth-child(3)[aria-pressed=true] { background: #5d6b7a; border-color: #5d6b7a; }
+  textarea { overscroll-behavior: contain; }
   li textarea { margin-top: 8px; }
   li.hint { font-size: 14px; font-weight: 600; color: var(--muted); }
   li.missing { box-shadow: inset -4px 0 var(--low); }
@@ -86,6 +88,12 @@
   li.item { padding: 0; }
   .item .go::after { content: '‹'; color: var(--muted); font-size: 22px; line-height: 1; }
   .item button { width: 100%; border: 0; border-radius: 0; background: none; justify-content: space-between; text-align: start; gap: 12px; padding: 10px 14px; }
+  /* Chores while several are being chosen. */
+  .item .pick::after { content: ''; flex: none; width: 24px; height: 24px; border: 2px solid var(--muted); border-radius: 6px; line-height: 20px; text-align: center; color: #fff; }
+  .item .pick[aria-checked=true] { background: color-mix(in srgb, var(--main) 18%, transparent); }
+  .item .pick[aria-checked=true]::after { content: '✓'; background: var(--main); border-color: var(--main); }
+  .picked { position: sticky; bottom: 0; display: flex; gap: 8px; margin: 0 -16px -12px; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--line); }
+  .picked button { flex: 1 1 0; padding: 8px 4px; }
   .item.low { background: var(--low-bg); }
   .item .count { text-align: end; white-space: nowrap; }
   .count b { font-size: 20px; font-variant-numeric: tabular-nums; }
@@ -105,7 +113,7 @@
   /* The dialog covers the whole screen: #shade is the dark area, which closes it when tapped, and #sheet is the visible part.
      Only transform and opacity are animated, because phones can do those without redrawing the page. */
   dialog { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; padding: 0; overflow: hidden; background: none; outline: none; }
-  #shade { position: absolute; inset: 0; background: #0f1a2480; cursor: pointer; will-change: opacity; }
+  #shade { position: absolute; inset: 0; background: #0f1a2480; cursor: pointer; touch-action: none; will-change: opacity; }
   dialog[open] { display: flex; }
   dialog::backdrop { background: none; }
   #sheet { position: relative; will-change: transform; width: min(560px, 100%); max-height: 92vh; max-height: 92dvh; overflow-y: auto; border-radius: 14px; padding: 16px; margin: auto auto 0; background: var(--card); color: var(--ink); overscroll-behavior: contain; }
@@ -179,6 +187,7 @@
   let checks = null; // the inspections of the kind on screen, once their tab was opened
   let kind = 'receiving';
   let chores = null; // { people, chores }, once their tab was opened
+  let picked = null; // the ids of the chores that are ticked, while several are being chosen
   let view = 'stock';
   let wantChores = location.hash === '#chores'; // a notification was tapped
   if (wantChores) history.replaceState(null, '', location.pathname + location.search);
@@ -307,6 +316,15 @@
   sheet.addEventListener('touchend', release);
   sheet.addEventListener('touchcancel', release);
 
+  // iPhones may still move the page behind when there is nothing to scroll under the finger.
+  // With the keyboard open, dragging is how people reach what it covers, so then it is left alone.
+  dialog.addEventListener('touchmove', event => {
+    const box = event.target.closest('textarea');
+    const scrolls = node => node && node.scrollHeight > node.clientHeight;
+    const keyboard = window.visualViewport && visualViewport.height < innerHeight - 80;
+    if (event.touches.length === 1 && event.cancelable && !keyboard && !scrolls(box) && (event.target === shade || !scrolls(sheet))) event.preventDefault();
+  }, { passive: false });
+
   addEventListener('scroll', () => {
     const page = document.documentElement;
     page.classList.toggle('lower-half', scrollY > 0 && scrollY > (page.scrollHeight - innerHeight) / 2);
@@ -343,7 +361,7 @@
   function logout() {
     token = null;
     if (notices.saved !== 'off') notices.saved = null; // the next sign-in connects the phone to whoever that is
-    data = checks = chores = null;
+    data = checks = chores = picked = null;
     view = 'stock';
     kind = 'receiving';
     store.set(null);
@@ -396,7 +414,7 @@
     return el('nav', { className: 'tabs' },
       tab('stock', 'מלאי', () => { view = 'stock'; renderList(); }),
       tab('checks', 'ביקורות', button => loadChecks(button, kind)),
-      tab('chores', 'משימות' + (data.waiting ? ' (' + data.waiting + ')' : ''), loadChores));
+      tab('chores', 'הנפצות' + (data.waiting ? ' (' + data.waiting + ')' : ''), loadChores));
   }
 
   // ---------- Item list ----------
@@ -1027,6 +1045,7 @@
       $('main').inert = true;
       try {
         const fresh = await api('chores');
+        picked = null;
         view = 'chores';
         wantChores = false;
         useChores(fresh);
@@ -1048,31 +1067,87 @@
     const part = (title, found) => found.length ? [el('h3', {}, title + ' (' + found.length + ')'), el('ul', {}, ...found.map(choreRow))] : [];
     const all = chores.chores;
     const open = all.filter(c => c.approver && !c.finisher);
+    const finished = all.filter(c => c.finisher);
+    if (picked) picked = all.length ? new Set(all.map(c => c.id).filter(id => picked.has(id))) : null;
     $('main').replaceChildren(tabs(),
-      el('button', { className: 'primary', style: 'width:100%', onclick: newChores }, isAdmin() ? 'משימה חדשה' : 'הצעת משימה'),
-      notices.can && Notification.permission === 'default' ? el('button', { style: 'width:100%;margin-top:8px', onclick: event => startNotices(event.target, renderChores) }, 'הפעלת התראות על משימות') : '',
+      picked ? el('p', {}, 'לחיצה על הנפצה מסמנת אותה. אפשר לאשר רק הנפצות שממתינות לאישור.')
+        : el('div', { className: 'actions', style: 'margin-top:0' },
+          el('button', { className: 'primary', style: 'flex-grow:3', onclick: newChores }, isAdmin() ? 'הנפצה חדשה' : 'הצעת הנפצה'),
+          isAdmin() && all.length ? el('button', { onclick: () => { picked = new Set(); renderChores(); } }, 'בחירה') : ''),
+      !picked && notices.can && Notification.permission === 'default' ? el('button', { style: 'width:100%;margin-top:8px', onclick: event => startNotices(event.target, renderChores) }, 'הפעלת התראות על הנפצות') : '',
       ...part('ממתינות לאישור', all.filter(c => !c.approver)),
-      isAdmin() && all.some(c => !c.approver) ? approveAll(all.filter(c => !c.approver)) : '',
-      ...part('המשימות שלי', open.filter(c => c.assignee === data.me.name)),
-      ...part('משימות של אחרים', open.filter(c => c.assignee !== data.me.name)),
-      ...part('הסתיימו', all.filter(c => c.finisher)),
-      ...(all.length ? [] : [el('p', { className: 'empty' }, 'עדיין אין משימות.')]));
+      !picked && isAdmin() && all.some(c => !c.approver) ? approveAll(all.filter(c => !c.approver)) : '',
+      ...part('ההנפצות שלי', open.filter(c => c.assignee === data.me.name)),
+      ...part('הנפצות של אחרים', open.filter(c => c.assignee !== data.me.name)),
+      ...part('הסתיימו', finished),
+      !picked && isAdmin() && finished.length ? clearFinished(finished) : '',
+      ...(all.length ? [] : [el('p', { className: 'empty' }, 'עדיין אין הנפצות.')]),
+      picked ? el('div', { id: 'picked', className: 'picked' }) : '');
+    if (picked) renderPicked();
+  }
+
+  // The bar with what can be done to the ticked chores. Only suggestions can be approved, so its number may be lower.
+  function renderPicked() {
+    const ticked = chores.chores.filter(c => picked.has(c.id));
+    const waiting = ticked.filter(c => !c.approver);
+    const name = list => list.length === 1 ? '"' + list[0].title + '"' : list.length + ' הנפצות';
+    const action = (label, list, className, question, run, message) => {
+      const button = el('button', { className, disabled: !list.length }, label + (list.length ? ' (' + list.length + ')' : ''));
+      button.onclick = () => {
+        if (!confirm(question)) return;
+        act(button, async () => {
+          $('main').inert = true;
+          try {
+            const fresh = await run();
+            picked = null;
+            useChores(fresh, message);
+          } finally {
+            $('main').inert = false;
+          }
+        });
+      };
+      return button;
+    };
+    const others = ticked.length - waiting.length;
+    $('picked').replaceChildren(
+      action('אישור', waiting, 'primary', 'לאשר ולפתוח ' + name(waiting) + '?' + (others ? '\nמה שכבר אושר ומסומן (' + others + ') לא ישתנה.' : ''), () => approve(waiting), 'ההצעות אושרו ונפתחו.'),
+      action('מחיקה', ticked, 'danger', 'למחוק לצמיתות ' + name(ticked) + '?', () => api('deleteChores', { ids: ticked.map(c => c.id) }), 'נמחק.'),
+      el('button', { onclick: () => { picked = null; renderChores(); } }, 'ביטול'));
+  }
+
+  const approve = list => api('approveChores', { chores: list.map(({ id, title, details, assignee }) => ({ id, title, details, assignee })) });
+
+  function clearFinished(finished) {
+    const button = el('button', { className: 'danger', style: 'width:100%;margin-top:8px' }, 'מחיקת כל מה שהסתיים (' + finished.length + ')');
+    button.onclick = () => {
+      if (!confirm('למחוק לצמיתות ' + (finished.length === 1 ? 'את "' + finished[0].title + '"' : finished.length + ' הנפצות שהסתיימו') + '?')) return;
+      act(button, async () => useChores(await api('deleteChores', { ids: finished.map(c => c.id), finished: true }), 'נמחק.'));
+    };
+    return button;
   }
 
   // Approves the suggestions as they are on this screen, not ones that arrived since.
   function approveAll(waiting) {
     const button = el('button', { style: 'width:100%;margin-top:8px' }, 'אישור הכול (' + waiting.length + ')');
     button.onclick = () => {
-      if (!confirm(waiting.length === 1 ? 'לאשר ולפתוח את "' + waiting[0].title + '"?' : 'לאשר ולפתוח ' + waiting.length + ' משימות?')) return;
-      act(button, async () => useChores(await api('approveChores', { chores: waiting.map(({ id, title, details, assignee }) => ({ id, title, details, assignee })) }), 'ההצעות אושרו ונפתחו.'));
+      if (!confirm(waiting.length === 1 ? 'לאשר ולפתוח את "' + waiting[0].title + '"?' : 'לאשר ולפתוח ' + waiting.length + ' הנפצות?')) return;
+      act(button, async () =>  useChores(await approve(waiting), 'ההצעות אושרו ונפתחו.'));
     };
     return button;
   }
 
   function choreRow(c) {
-    return el('li', { className: 'item' }, el('button', { className: 'go', onclick: () => c.approver ? openChore(c) : editChore(c) },
-      el('span', {}, c.title, el('small', {}, c.finisher ? c.finisher + ' · ' + c.finished
-        : 'אחראי/ת: ' + c.assignee + ' · ' + (c.approver ? c.approved : 'הצעה של ' + c.author)))));
+    const text = el('span', {}, c.title, el('small', {}, c.finisher ? c.finisher + ' · ' + c.finished
+      : 'אחראי/ת: ' + c.assignee + ' · ' + (c.approver ? c.approved : 'הצעה של ' + c.author)));
+    const button = picked ? el('button', { className: 'pick', role: 'checkbox', ariaChecked: String(picked.has(c.id)) }, text)
+      : el('button', { className: 'go' }, text);
+    button.onclick = () => {
+      if (!picked) return c.approver ? openChore(c) : editChore(c);
+      if (!picked.delete(c.id)) picked.add(c.id);
+      button.ariaChecked = String(picked.has(c.id));
+      renderPicked();
+    };
+    return el('li', { className: 'item' }, button);
   }
 
   function choreAction(label, action, chore, message, props, question) {
@@ -1090,10 +1165,10 @@
       c.finisher ? el('small', {}, 'הסתיימה: ' + c.finisher + ' · ' + c.finished) : null,
       c.details ? el('p', { className: 'preview' }, c.details) : null,
       el('div', { className: 'actions' },
-        !c.finisher && c.canDo ? choreAction('סימון כגמורה', 'finishChore', c, 'המשימה הסתיימה.', { className: 'primary' }) : '',
-        c.finisher && c.canDo ? choreAction('ביטול הסיום', 'reopenChore', c, 'המשימה פתוחה שוב.') : '',
+        !c.finisher && c.canDo ? choreAction('סימון כגמורה', 'finishChore', c, 'ההנפצה הסתיימה.', { className: 'primary' }) : '',
+        c.finisher && c.canDo ? choreAction('ביטול הסיום', 'reopenChore', c, 'ההנפצה פתוחה שוב.') : '',
         !c.finisher && isAdmin() ? el('button', { onclick: () => editChore(c) }, 'עריכה') : '',
-        isAdmin() ? choreAction('מחיקת המשימה', 'deleteChore', c, 'המשימה נמחקה.', { className: 'danger' }, 'למחוק לצמיתות את "' + c.title + '"?') : ''));
+        isAdmin() ? choreAction('מחיקת ההנפצה', 'deleteChore', c, 'ההנפצה נמחקה.', { className: 'danger' }, 'למחוק לצמיתות את "' + c.title + '"?') : ''));
   }
 
   function choreFields() {
@@ -1101,7 +1176,7 @@
     const details = el('textarea', { rows: 4, maxLength: 1000 });
     const assignee = el('select', { required: true }, el('option', { value: '' }, 'בחירה'), ...distinct(chores.people).map(name => el('option', { value: name }, name)));
     return {
-      labels: [el('label', {}, 'משימה', title), el('label', {}, 'פרטים (לא חובה)', details), el('label', {}, 'אחראי/ת', assignee)],
+      labels: [el('label', {}, 'הנפצה', title), el('label', {}, 'פרטים (לא חובה)', details), el('label', {}, 'אחראי/ת', assignee)],
       read: () => ({ title: title.value.trim(), details: details.value.trim(), assignee: assignee.value }),
       fill(c) {
         title.value = c.title;
@@ -1132,7 +1207,7 @@
     const save = el('button', { className: 'primary' });
     const actions = el('div', { className: 'actions' });
     const added = el('div');
-    const form = el('form', {}, isAdmin() ? '' : el('p', {}, 'המשימות ייפתחו אחרי אישור של מנהל/ת.'), ...f.labels, actions);
+    const form = el('form', {}, isAdmin() ? '' : el('p', {}, 'ההנפצות ייפתחו אחרי אישור של מנהל/ת.'), ...f.labels, actions);
     const more = button('הנפצה נוספת', () => {
       f.require(true);
       if (!form.reportValidity()) return;
@@ -1157,7 +1232,7 @@
         added.replaceChildren();
       } else {
         actions.replaceChildren(save, more);
-        added.replaceChildren(...(list.length ? [el('h3', {}, 'ברשימה (' + list.length + ')'), el('small', {}, 'עוד לא נשלחו. לחיצה על משימה פותחת אותה לעריכה.'),
+        added.replaceChildren(...(list.length ? [el('h3', {}, 'ברשימה (' + list.length + ')'), el('small', {}, 'עוד לא נשלחו. לחיצה על הנפצה פותחת אותה לעריכה.'),
           el('ul', {}, ...list.map(c => el('li', { className: 'item' }, el('button', { className: 'go', onclick: () => { draft = f.read(); use(c, true); } },
             el('span', {}, c.title, el('small', {}, 'אחראי/ת: ' + c.assignee))))))] : []));
       }
@@ -1176,7 +1251,7 @@
         sheet.inert = true; // nothing can be added to a list that is already on its way
         try {
           const one = sending.length === 1;
-          useChores(await api('saveChores', { chores: sending }), isAdmin() ? one ? 'המשימה נפתחה.' : sending.length + ' משימות נפתחו.'
+          useChores(await api('saveChores', { chores: sending }), isAdmin() ? one ? 'ההנפצה נפתחה.' : sending.length + ' הנפצות נפתחו.'
             : one ? 'ההצעה נשלחה לאישור.' : sending.length + ' הצעות נשלחו לאישור.');
         } catch (e) {
           if (e.message.includes('LOGIN_REQUIRED')) unsent = { user: me, list: sending };
@@ -1186,7 +1261,7 @@
         }
       });
     };
-    open(isAdmin() ? 'משימה חדשה' : 'הצעת משימה', form, added);
+    open(isAdmin() ? 'הנפצה חדשה' : 'הצעת הנפצה', form, added);
     use(blank);
   }
 
@@ -1204,9 +1279,9 @@
         : choreAction('ביטול ההצעה', 'deleteChore', c, 'ההצעה בוטלה.', { className: 'danger' }, 'לבטל את ההצעה "' + c.title + '"?')));
     form.onsubmit = event => {
       event.preventDefault();
-      act(save, async () => useChores(await api('saveChore', Object.assign({ id: c.id }, f.read())), suggestion && isAdmin() ? 'המשימה אושרה ונפתחה.' : 'נשמר.'));
+      act(save, async () => useChores(await api('saveChore', Object.assign({ id: c.id }, f.read())), suggestion && isAdmin() ? 'ההנפצה אושרה ונפתחה.' : 'נשמר.'));
     };
-    open(suggestion ? 'הצעת משימה' : 'עריכת משימה', form);
+    open(suggestion ? 'הצעת הנפצה' : 'עריכת הנפצה', form);
   }
 
   // ---------- Notifications ----------
@@ -1277,7 +1352,7 @@
         : isApple ? 'צריך iOS 16.4 ומעלה. אפשר לעדכן בהגדרות האייפון.' : 'הדפדפן הזה לא תומך בהתראות. באנדרואיד מומלץ להשתמש ב־Chrome.')]
       : Notification.permission === 'denied'
         ? [say('ההתראות חסומות בטלפון הזה. אפשר לאשר אותן בהגדרות הטלפון, תחת ההתראות של Oranim, ואז לפתוח את האפליקציה מחדש.')]
-        : [say(isAdmin() ? 'התראה תגיע כשמקבלים משימה וכשהצעת משימה מחכה לאישור.' : 'התראה תגיע כשמקבלים משימה.'),
+        : [say(isAdmin() ? 'התראה תגיע כשמקבלים הנפצה וכשהצעת הנפצה מחכה לאישור.' : 'התראה תגיע כשמקבלים הנפצה.'),
           say('ההתראה כללית ולא מציגה פרטים. היא תגיע גם אחרי יציאה אוטומטית מהחשבון, ותיפסק אחרי "יציאה מהחשבון".'),
           el('div', { className: 'actions' }, button)]));
   }
