@@ -93,7 +93,7 @@
   .item .pick[aria-checked=true] { background: color-mix(in srgb, var(--main) 18%, transparent); }
   .item .pick[aria-checked=true]::after { content: '✓'; background: var(--main); border-color: var(--main); }
   .picked { position: sticky; bottom: 0; display: flex; gap: 8px; margin: 0 -16px -12px; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--line); }
-  .picked button { flex: 1 1 0; padding: 8px 4px; }
+  .picked button { flex: 1 1 auto; padding: 8px 2px; font-size: 15px; }
   .item.low { background: var(--low-bg); }
   .item .count { text-align: end; white-space: nowrap; }
   .count b { font-size: 20px; font-variant-numeric: tabular-nums; }
@@ -1070,7 +1070,7 @@
     const finished = all.filter(c => c.finisher);
     if (picked) picked = all.length ? new Set(all.map(c => c.id).filter(id => picked.has(id))) : null;
     $('main').replaceChildren(tabs(),
-      picked ? el('p', {}, 'לחיצה על הנפצה מסמנת אותה. אפשר לאשר רק הנפצות שממתינות לאישור.')
+      picked ? el('p', {}, 'לחיצה על הנפצה מסמנת אותה. כל כפתור פועל רק על מה שמתאים לו: אישור על הצעות, סיום על מה שפתוח.')
         : el('div', { className: 'actions', style: 'margin-top:0' },
           el('button', { className: 'primary', style: 'flex-grow:3', onclick: newChores }, isAdmin() ? 'הנפצה חדשה' : 'הצעת הנפצה'),
           isAdmin() && all.length ? el('button', { onclick: () => { picked = new Set(); renderChores(); } }, 'בחירה') : ''),
@@ -1086,10 +1086,12 @@
     if (picked) renderPicked();
   }
 
-  // The bar with what can be done to the ticked chores. Only suggestions can be approved, so its number may be lower.
+  // The bar with what can be done to the ticked chores. Only suggestions can be approved and only open ones finished, so those numbers may be lower.
   function renderPicked() {
     const ticked = chores.chores.filter(c => picked.has(c.id));
     const waiting = ticked.filter(c => !c.approver);
+    const open = ticked.filter(c => c.approver && !c.finisher);
+    const rest = list => ticked.length > list.length ? '\nשאר מה שמסומן (' + (ticked.length - list.length) + ') לא ישתנה.' : '';
     const name = list => list.length === 1 ? '"' + list[0].title + '"' : list.length + ' הנפצות';
     const action = (label, list, className, question, run, message) => {
       const button = el('button', { className, disabled: !list.length }, label + (list.length ? ' (' + list.length + ')' : ''));
@@ -1108,9 +1110,9 @@
       };
       return button;
     };
-    const others = ticked.length - waiting.length;
     $('picked').replaceChildren(
-      action('אישור', waiting, 'primary', 'לאשר ולפתוח ' + name(waiting) + '?' + (others ? '\nמה שכבר אושר ומסומן (' + others + ') לא ישתנה.' : ''), () => approve(waiting), 'ההצעות אושרו ונפתחו.'),
+      action('אישור', waiting, 'primary', 'לאשר ולפתוח ' + name(waiting) + '?' + rest(waiting), () => approve(waiting), 'ההצעות אושרו ונפתחו.'),
+      action('סיום', open, '', 'לסמן כגמור: ' + name(open) + '?' + rest(open), () => api('finishChores', { ids: open.map(c => c.id) }), 'סומן כגמור.'),
       action('מחיקה', ticked, 'danger', 'למחוק לצמיתות ' + name(ticked) + '?', () => api('deleteChores', { ids: ticked.map(c => c.id) }), 'נמחק.'),
       el('button', { onclick: () => { picked = null; renderChores(); } }, 'ביטול'));
   }
